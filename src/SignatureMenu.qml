@@ -17,7 +17,6 @@ Popup {
     padding: 8
     modal: false
     focus: true
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
     onOpened: {
         highlighted = Math.max(0, list.count - 1 >= 0 ? Math.min(highlighted, list.count - 1) : 0);
