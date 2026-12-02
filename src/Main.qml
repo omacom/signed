@@ -634,9 +634,12 @@ ApplicationWindow {
 
     SignatureMenu {
         id: signatureMenu
-        parent: signatureButton
-        x: signatureButton.width - width
-        y: signatureButton.height + 8
+        // The toolbar is hidden when Shift+S opens the library without a PDF.
+        parent: backend.hasDocument ? signatureButton : Overlay.overlay
+        x: backend.hasDocument ? signatureButton.width - width : (parent.width - width) / 2
+        y: backend.hasDocument ? signatureButton.height + 8 : (parent.height - height) / 2
+        closePolicy: Popup.CloseOnEscape | (backend.hasDocument
+                    ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
         accent: win.accent
         onPicked: (name) => win.placeSignature(name, win.pendingPoint)
         onAddRequested: {

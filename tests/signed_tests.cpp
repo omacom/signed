@@ -10,6 +10,11 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPdfWriter>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -21,11 +26,14 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "backend.h"
+#include "filepicker.h"
 #include "items.h"
+#include "pageprovider.h"
 #include "signatures.h"
 #include "signer.h"
 #include "stamper.h"
 #include "textlayout.h"
+#include "textitem.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -336,6 +344,91 @@ private slots:
         QVERIFY(dataHome.isValid());
         QVERIFY(QDir(dataHome.path()).mkpath("data"));
         qputenv("XDG_DATA_HOME", QDir(dataHome.path()).filePath("data").toLocal8Bit());
+        QQuickStyle::setStyle("Material");
+        qmlRegisterType<TextItem>("Signed", 1, 0, "TextItem");
+    }
+
+    void signatureMenuKeyboard_data() {
+        QTest::addColumn<bool>("withDocument");
+        QTest::newRow("empty window") << false;
+        QTest::newRow("open PDF") << true;
+    }
+
+    void signatureMenuKeyboard() {
+        QFETCH(bool, withDocument);
+        class Picker : public FilePicker {
+        public:
+            int imageRequests = 0;
+            void openPdf(const QString &) override {}
+            void openImage(const QString &) override { ++imageRequests; }
+            void openCertificate(const QString &) override {}
+            void savePdf(const QUrl &) override {}
+        } picker;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QVERIFY(library.add("Test signature", ring(Qt::blue, 30)).isEmpty());
+        QCOMPARE(library.count(), 1);
+        Theme theme(dir.path());
+        Translator translator(dir.filePath("language"), sourceFolder() + "/i18n");
+        auto *pages = new PageProvider;
+        Backend backend(&picker, pages, &library, &settings);
+        QQmlApplicationEngine engine;
+        engine.addImageProvider("pages", pages);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.load(QUrl::fromLocalFile(sourceFolder() + "/Main.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        window->resize(withDocument ? QSize(1200, 860) : QSize(720, 480));
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive());
+        if (withDocument) {
+            const QString pdf = dir.filePath("base.pdf");
+            writeBasePdf(pdf, 1);
+            backend.openUrl(QUrl::fromLocalFile(pdf));
+            QTRY_VERIFY(backend.hasDocument());
+        }
+
+        auto *context = QQmlEngine::contextForObject(window);
+        QVERIFY(context);
+        auto *menu = context->objectForName("signatureMenu");
+        auto *button = qobject_cast<QQuickItem *>(context->objectForName("signatureButton"));
+        QVERIFY(menu);
+        QVERIFY(button);
+        QTest::keyClick(window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        auto *content = menu->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content && content->parentItem());
+        auto *panel = content->parentItem();
+        const QRectF bounds = panel->mapRectToScene(panel->boundingRect());
+        const QRectF viewport(QPointF(), window->size());
+        QVERIFY2(viewport.contains(bounds),
+                 qPrintable(QString("Popup at (%1, %2), size %3 × %4, escapes the window")
+                            .arg(bounds.x()).arg(bounds.y()).arg(bounds.width()).arg(bounds.height())));
+        if (withDocument) {
+            const QRectF anchor = button->mapRectToScene(button->boundingRect());
+            QCOMPARE(bounds.right(), anchor.right());
+            QCOMPARE(bounds.top(), anchor.bottom() + 8);
+        }
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        const QPoint dismissAt = withDocument
+            ? button->mapToScene(button->boundingRect().center()).toPoint() : QPoint(8, 80);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, dismissAt);
+        QTRY_VERIFY(!menu->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_S, Qt::ShiftModifier);
+        QTRY_VERIFY(menu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(picker.imageRequests, 1);
+        QTRY_VERIFY(!menu->property("visible").toBool());
     }
 
     void keyringStartsEmptyAndUnwritten() {
