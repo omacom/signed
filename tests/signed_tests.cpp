@@ -413,6 +413,12 @@ private slots:
             const QRectF anchor = button->mapRectToScene(button->boundingRect());
             QCOMPARE(bounds.right(), anchor.right());
             QCOMPARE(bounds.top(), anchor.bottom() + 8);
+        } else {
+            const QPointF offset = bounds.center() - viewport.center();
+            // Popup positions may round to a logical pixel.
+            QVERIFY2(qAbs(offset.x()) <= 1 && qAbs(offset.y()) <= 1,
+                     qPrintable(QString("Popup center is offset by (%1, %2) logical pixels")
+                                .arg(offset.x()).arg(offset.y())));
         }
 
         QTest::keyClick(window, Qt::Key_Escape);
