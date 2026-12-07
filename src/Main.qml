@@ -308,7 +308,7 @@ ApplicationWindow {
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
-                Layout.maximumWidth: topBar.width - tools.width - 80
+                Layout.maximumWidth: topBar.width - tools.width - 60
             }
             Rectangle {
                 visible: backend.dirty
@@ -323,6 +323,9 @@ ApplicationWindow {
                 id: tools
                 spacing: 8
                 visible: backend.hasDocument
+                // Icons only once the labels would leave the file name under ~100px.
+                readonly property bool compact: signatureButton.fullWidth + textButton.fullWidth + dateButton.fullWidth
+                                                + saveButton.fullWidth + 1 + 4 * spacing > topBar.width - 124
 
                 BarButton {
                     id: signatureButton
@@ -330,19 +333,24 @@ ApplicationWindow {
                     icon: win.icons.signature
                     key: "S"
                     menu: true
+                    compact: tools.compact
                     active: signatureMenu.opened
                     accent: win.accent
                     onClicked: signatureMenu.opened ? signatureMenu.close() : win.openSignatureMenu()
                 }
                 BarButton {
+                    id: textButton
                     text: qsTr("Text")
+                    compact: tools.compact
                     icon: win.icons.text
                     key: "T"
                     accent: win.accent
                     onClicked: win.placeText()
                 }
                 BarButton {
+                    id: dateButton
                     text: qsTr("Date")
+                    compact: tools.compact
                     icon: win.icons.date
                     key: "D"
                     accent: win.accent
@@ -350,7 +358,10 @@ ApplicationWindow {
                 }
                 Rectangle { width: 1; height: 22; color: "#3a3a3c"; anchors.verticalCenter: parent.verticalCenter }
                 BarButton {
+                    id: saveButton
                     text: qsTr("Save signed copy…")
+                    shortText: qsTr("Save")
+                    compact: tools.compact
                     primary: true
                     accent: win.accent
                     accentForeground: win.accentForeground
@@ -371,8 +382,9 @@ ApplicationWindow {
 
         ListView {
             id: thumbs
-            width: backend.pageCount > 1 ? 132 : 0
-            visible: backend.pageCount > 1
+            // A phone-sized window gives the page the whole width; the status bar still counts pages.
+            visible: backend.pageCount > 1 && body.width >= 480
+            width: visible ? 132 : 0
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             topMargin: 16
