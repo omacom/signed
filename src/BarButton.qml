@@ -13,9 +13,16 @@ Rectangle {
     property bool primary: false
     property bool active: false
     property bool menu: false
+    // Too narrow a bar shows icons only, or shortText for a button without one.
+    property bool compact: false
+    property string shortText: ""
     property color accent: "#FFD60A"
     property color accentForeground: "black"
     signal clicked()
+
+    // Its width with the label and key shown, so the bar can tell when to drop them.
+    readonly property real fullWidth: 28 + (icon !== "" ? 24 : 0) + fullText.advanceWidth
+                                      + (menu ? 18 : 0) + (key !== "" ? 8 + keyLabel.implicitWidth : 0)
 
     implicitWidth: row.implicitWidth + 28
     implicitHeight: 34
@@ -51,12 +58,15 @@ Rectangle {
         }
 
         Label {
+            id: label
+            visible: !button.compact || button.icon === ""
             anchors.verticalCenter: parent.verticalCenter
-            text: button.text
+            text: button.compact && button.shortText !== "" ? button.shortText : button.text
             color: button.primary ? button.accentForeground : "white"
             font.pixelSize: 13
             font.weight: button.primary ? Font.DemiBold : Font.Normal
         }
+        TextMetrics { id: fullText; font: label.font; text: button.text }
 
         Shape {
             visible: button.menu
@@ -74,7 +84,8 @@ Rectangle {
         }
 
         Label {
-            visible: button.key !== ""
+            id: keyLabel
+            visible: button.key !== "" && !button.compact
             anchors.verticalCenter: parent.verticalCenter
             text: button.key
             color: button.primary ? Qt.rgba(0, 0, 0, 0.45) : "#7a7a80"
