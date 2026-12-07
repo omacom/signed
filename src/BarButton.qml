@@ -33,6 +33,12 @@ Rectangle {
     opacity: enabled ? 1 : 0.4
 
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+    Accessible.role: Accessible.Button
+    Accessible.name: text
+    // An icon without its label says what it does on hover.
+    ToolTip.visible: compact && icon !== "" && hover.hovered
+    ToolTip.delay: 400
+    ToolTip.text: key !== "" ? text + " (" + key + ")" : text
     TapHandler { onTapped: button.clicked() }
 
     Row {
