@@ -281,6 +281,7 @@ bool Backend::loadSignatureImage(const QString &path) {
         return false;
     }
     m_previewSource = image;
+    m_previewTransparent = SignatureLibrary::hasTransparency(image);
     m_previewName = m_signatures->count() == 0 ? tr("Signature") : QString();
     updatePreview();
     emit signatureImageReady();
@@ -337,6 +338,7 @@ QString Backend::saveSignature(const QString &name, const QString &organization,
     emit lastSignatureChanged();
     m_previewSource = {};
     m_preview = {};
+    m_previewTransparent = false;
     ++m_previewRevision;
     emit previewChanged();
     return {};

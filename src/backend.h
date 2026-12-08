@@ -29,6 +29,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString lastSignature READ lastSignature NOTIFY lastSignatureChanged)
     Q_PROPERTY(int previewRevision READ previewRevision NOTIFY previewChanged)
     Q_PROPERTY(bool previewEmpty READ previewEmpty NOTIFY previewChanged)
+    Q_PROPERTY(bool previewTransparent READ previewTransparent NOTIFY previewChanged)
     Q_PROPERTY(QString previewName READ previewName NOTIFY previewChanged)
 
 public:
@@ -48,6 +49,7 @@ public:
     QString lastSignature() const;
     int previewRevision() const { return m_previewRevision; }
     bool previewEmpty() const { return m_preview.isNull(); }
+    bool previewTransparent() const { return m_previewTransparent; }
     QString previewName() const { return m_previewName; }
     QImage previewImage(const QString &which) const;
 
@@ -125,6 +127,7 @@ private:
     QImage m_previewSource;
     QImage m_preview;
     QString m_previewName;
+    bool m_previewTransparent = false;
     qreal m_previewThreshold = .25;
     int m_previewRevision = 0;
     QString m_pendingImport;
