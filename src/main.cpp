@@ -32,14 +32,19 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
     }
 
+    // Matches the window to signed.desktop, so the compositor (Wayland
+    // app_id) and the launcher pick up the installed icon. Set before
+    // QGuiApplication is constructed: Qt's QDesktopUnixServices sends
+    // org.freedesktop.host.portal.Registry.Register once when it is created if
+    // the desktop file name is already known; setting it afterwards makes both
+    // the queued retry and the portal service watcher fire Register on the same
+    // connection, and the portal rejects the second call with "Connection
+    // already associated with an application ID" on every launch.
+    QGuiApplication::setDesktopFileName("signed");
     QGuiApplication app(argc, argv);
     app.setApplicationName("signed");
     app.setOrganizationName("signed");
     app.setApplicationVersion("0.3.2");
-
-    // Matches the window to signed.desktop, so the compositor (Wayland
-    // app_id) and the launcher pick up the installed icon.
-    app.setDesktopFileName("signed");
     app.setWindowIcon(QIcon::fromTheme("signed"));
 
     QStringList args = app.arguments();
