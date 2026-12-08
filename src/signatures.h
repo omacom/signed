@@ -29,6 +29,9 @@ public:
     bool remove(const QString &name);
     QImage image(const QString &name) const;
 
+    // True when the image carries any transparent or semi-transparent pixel.
+    static bool hasTransparency(const QImage &source);
+
     // Turns a scan or photo of a signature on paper into ink on transparency,
     // cropped to the ink. threshold is how dark, relative to the paper, a
     // pixel must be to count as ink. Images that already have transparency are
