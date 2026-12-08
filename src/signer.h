@@ -1,7 +1,9 @@
 #pragma once
 
+#include <QByteArray>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 // The X.509/PKCS#7 side of signing: a self-signed certificate per signature,
 // in an app-owned NSS database, and the Poppler signing step. The visual
@@ -13,10 +15,15 @@ struct Certificate {
     QString nickname;    // unique id in the database, what certNickname wants
     QString commonName;
     QString organization;
+    QByteArray fingerprint;
 };
 
+// Present external tokens with unambiguous names, without authenticating.
+QStringList tokenNames();
+QByteArray tokenIdentity(const QString &tokenName);
+
 // The signing certificates of the app's database.
-QList<Certificate> certificates();
+QList<Certificate> certificates(const QString &tokenName = {}, const QString &pin = {});
 
 // Generates a self-signed certificate with an unprotected private key (so
 // signing never prompts) and registers it in the app database. An empty
@@ -43,6 +50,7 @@ struct Result {
 
 // Appends an invisible PKCS#7 signature to the PDF at path. Signs to a temp
 // sibling file, then renames over path.
-Result sign(const QString &path, const QString &certNickname);
+Result sign(const QString &path, const QString &certNickname, const QString &password = {},
+            const QString &expectedFingerprint = {});
 
 }

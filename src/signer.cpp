@@ -1,9 +1,14 @@
+#include <pk11pub.h>
+#include <secmodt.h>
+
 #include "signer.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QUuid>
@@ -12,6 +17,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 
 #include <poppler-form.h>
 #include <poppler-qt6.h>
@@ -70,16 +77,90 @@ QString subjectValue(const QString &value) {
     return QLatin1Char('#') + QString::fromLatin1((QByteArray(1, '\x0c') + length + text).toHex());
 }
 }
-QList<Certificate> certificates() {
+QStringList tokenNames() {
     if (!ensureBackend(false).isEmpty())
         return {};
+    std::unique_ptr<PK11SlotList, decltype(&PK11_FreeSlotList)> tokenSlots(
+        PK11_GetAllTokens(CKM_INVALID_MECHANISM, PR_FALSE, PR_FALSE, nullptr), PK11_FreeSlotList);
+    if (!tokenSlots)
+        return {};
+    QMap<QString, int> counts;
+    for (auto *entry = tokenSlots->head; entry; entry = entry->next) {
+        if (PK11_IsInternal(entry->slot) || !PK11_IsPresent(entry->slot) || !PK11_NeedLogin(entry->slot))
+            continue;
+        const char *name = PK11_GetTokenName(entry->slot);
+        if (name && *name) {
+            const QString tokenName = QString::fromUtf8(name);
+            // NSS nicknames use ':' between the token name and certificate nickname.
+            if (!tokenName.contains(QLatin1Char(':')))
+                ++counts[tokenName];
+        }
+    }
+    QStringList names;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it) {
+        if (it.value() == 1)
+            names.append(it.key());
+    }
+    return names;
+}
+
+QByteArray tokenIdentity(const QString &tokenName) {
+    if (tokenName.isEmpty() || tokenName.contains(QLatin1Char(':')) || !ensureBackend(false).isEmpty())
+        return {};
+    std::unique_ptr<PK11SlotList, decltype(&PK11_FreeSlotList)> tokenSlots(
+        PK11_GetAllTokens(CKM_INVALID_MECHANISM, PR_FALSE, PR_FALSE, nullptr), PK11_FreeSlotList);
+    if (!tokenSlots)
+        return {};
+    int matches = 0;
+    QByteArray identity;
+    for (auto *entry = tokenSlots->head; entry; entry = entry->next) {
+        if (PK11_IsInternal(entry->slot) || !PK11_IsPresent(entry->slot) || !PK11_NeedLogin(entry->slot))
+            continue;
+        const char *name = PK11_GetTokenName(entry->slot);
+        if (!name || QString::fromUtf8(name) != tokenName)
+            continue;
+        ++matches;
+        CK_TOKEN_INFO info{};
+        if (PK11_GetTokenInfo(entry->slot, &info) != SECSuccess)
+            continue;
+        const QByteArray serial(reinterpret_cast<const char *>(info.serialNumber), sizeof(info.serialNumber));
+        if (serial.contains('\0') || serial.trimmed().isEmpty())
+            continue;
+        identity = QByteArray(reinterpret_cast<const char *>(info.manufacturerID), sizeof(info.manufacturerID));
+        identity.append(reinterpret_cast<const char *>(info.model), sizeof(info.model));
+        identity.append(serial);
+    }
+    if (matches != 1 || identity.isEmpty())
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(identity);
+    return hash.result();
+}
+
+QList<Certificate> certificates(const QString &tokenName, const QString &pin) {
+    if (!ensureBackend(false).isEmpty() || (!tokenName.isEmpty() && !tokenNames().contains(tokenName)))
+        return {};
+    QByteArray pinBytes = pin.toUtf8();
+    const QByteArray expectedToken = tokenName.toUtf8();
+    bool attempted = false;
+    Poppler::setNSSPasswordCallback([&](const char *name) -> char * {
+        if (attempted || pinBytes.isEmpty() || !name || expectedToken != name)
+            return nullptr;
+        attempted = true;
+        return ::strdup(pinBytes.constData());
+    });
     QList<Certificate> out;
     const QVector<Poppler::CertificateInfo> certs = Poppler::getAvailableSigningCertificates();
+    Poppler::setNSSPasswordCallback({});
+    pinBytes.fill('\0');
     for (const Poppler::CertificateInfo &cert : certs) {
         Certificate entry;
         entry.nickname = cert.nickName();
         entry.commonName = cert.subjectInfo(Poppler::CertificateInfo::EntityInfoKey::CommonName);
         entry.organization = cert.subjectInfo(Poppler::CertificateInfo::EntityInfoKey::Organization);
+        const QByteArray certificateData = cert.certificateData();
+        if (!certificateData.isEmpty())
+            entry.fingerprint = QCryptographicHash::hash(certificateData, QCryptographicHash::Sha256);
         out.append(entry);
     }
     return out;
@@ -192,7 +273,11 @@ QString importCertificate(const QString &path, const QString &password,
     return tr("the certificate is already in the database.");
 }
 
-Result sign(const QString &path, const QString &certNickname) {
+Result sign(const QString &path, const QString &certNickname, const QString &password, const QString &expectedFingerprint) {
+#ifndef SIGNED_POPPLER_HAS_PADES
+    if (!password.isEmpty())
+        return {false, false, tr("Token signing requires Poppler 26.09 or newer.")};
+#endif
     if (const QString failure = ensureBackend(false); !failure.isEmpty())
         return {false, false, failure};
 
@@ -217,6 +302,11 @@ Result sign(const QString &path, const QString &certNickname) {
     // visual part.
     Poppler::PDFConverter::NewSignatureData data;
     data.setCertNickname(certNickname);
+    data.setPassword(password);
+#ifdef SIGNED_POPPLER_HAS_PADES
+    if (!password.isEmpty())
+        data.setRequestedSignatureType(Poppler::SMimeSignatureType::ETSI_CAdES_B);
+#endif
     data.setPage(0);
     data.setBoundingRectangle(QRectF());
     data.setSignatureText(QStringLiteral(" "));
@@ -242,6 +332,29 @@ Result sign(const QString &path, const QString &certNickname) {
                 return {false, false, details.data.toString()};
             return {false, false, tr("signing failed")};
         }
+        }
+    }
+
+    if (!expectedFingerprint.isEmpty()) {
+        bool verified = false;
+        auto signedDocument = Poppler::Document::load(tempName);
+        if (signedDocument) {
+            for (const auto &signature : signedDocument->signatures()) {
+                const auto validation = signature->validateAsync(Poppler::FormFieldSignature::ValidateOptions());
+                const auto info = validation.first;
+                signature->validateResult();
+                const QByteArray certData = info.certificateInfo().certificateData();
+                const QByteArray fingerprint = QCryptographicHash::hash(certData, QCryptographicHash::Sha256).toHex();
+                if (!certData.isEmpty() && info.signatureStatus() == Poppler::SignatureValidationInfo::SignatureValid &&
+                    info.signsTotalDocument() && fingerprint == expectedFingerprint.toLatin1()) {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if (!verified) {
+            QFile::remove(tempName);
+            return {false, false, tr("the signature or selected certificate could not be verified")};
         }
     }
 

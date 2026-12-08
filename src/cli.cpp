@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QSaveFile>
 #include <QSettings>
 #include <cstdio>
@@ -179,6 +181,8 @@ int removeSignature(const QStringList &arguments) {
     QSettings settings;
     settings.remove("signatureWidth/" + name);
     settings.remove("signatureKey/" + name);
+    settings.remove("signatureTokenIdentity/" + name);
+    settings.remove("signatureCertFingerprint/" + name);
     if (command.isJson())
         print({{"removed", name}});
     else
@@ -587,6 +591,35 @@ int skill(const QStringList &arguments) {
     return done();
 }
 
+int tokenModule(const QStringList &arguments) {
+    if (arguments.size() != 3 || arguments.at(2) == "--help") {
+        print(stderr, "Usage: signed token-module <absolute-library-path>\nClose all Signed windows first. Only use a trusted PKCS#11 library.");
+        return 1;
+    }
+    const QFileInfo library(arguments.at(2));
+    if (!library.isAbsolute() || !library.isFile() || !library.isReadable())
+        return fail("The module must be an absolute path to a readable file.");
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/signed/certificates";
+    if (!QDir().mkpath(dir))
+        return fail("Could not create the certificate database directory.");
+    auto run = [](const QString &program, const QStringList &args) {
+        QProcess process;
+        process.start(program, args);
+        if (!process.waitForFinished(30000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            print(stderr, QString::fromLocal8Bit(process.readAllStandardError()).trimmed());
+            return false;
+        }
+        return true;
+    };
+    if (!QFileInfo::exists(dir + "/key4.db") &&
+        !run("certutil", {"-N", "-d", "sql:" + dir, "--empty-password"}))
+        return fail("Could not create the certificate database.");
+    if (!run("modutil", {"-dbdir", "sql:" + dir, "-add", "Signed PKCS11", "-libfile", library.canonicalFilePath(), "-force"}))
+        return fail("Could not register the module; it may already be registered.");
+    print(stdout, "Module registered. Start Signed to use it.");
+    return 0;
+}
+
 int help(const QStringList &arguments) {
     const QString topic = arguments.value(2);
     if (topic == "items") {
@@ -615,13 +648,14 @@ QString cliSummary() {
            "  text <pdf>                        Lines of text with their positions\n"
            "  render <pdf>                      Render pages to PNG, optionally with a grid\n"
            "  sign <pdf> <output>               Write a signed copy with items placed on it\n"
+           "  token-module <library>            Register a trusted PKCS#11 library (close Signed first)\n"
            "  help items                        How to describe what to place\n"
            "  skill [install]                   Print the skill for coding agents, or install it";
 }
 
 bool isCliCommand(const QString &word) {
     return QStringList{"signatures", "add-signature", "remove-signature", "pages", "text", "render", "sign",
-                       "skill", "help"}
+                       "token-module", "skill", "help"}
         .contains(word);
 }
 
@@ -634,6 +668,7 @@ int runCli(const QStringList &arguments) {
            : command == "text"             ? text(arguments)
            : command == "render"           ? render(arguments)
            : command == "sign"             ? sign(arguments)
+           : command == "token-module"     ? tokenModule(arguments)
            : command == "skill"            ? skill(arguments)
                                            : help(arguments);
 }

@@ -64,6 +64,8 @@ public:
     // the left edge's midpoint); returns the new item's row.
     Q_INVOKABLE int placeSignature(const QString &name, int page, qreal centerX, qreal centerY);
     Q_INVOKABLE int placeText(int page, qreal x, qreal centerY, const QString &text, bool fromLeft = false);
+    Q_INVOKABLE int placeSignedText(int page, qreal x, qreal centerY, const QString &text, const QString &certificateId,
+                                    const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     Q_INVOKABLE QString today() const { return currentDate(); }
     static QString currentDate();
     Q_INVOKABLE void rememberSize(int row);
@@ -73,12 +75,18 @@ public:
     // Saving a signature can bind a certificate: an existing one by id, or
     // "new" for a fresh self-signed one (Common Name = name, Organization =
     // organization). No id means no certificate, and an unsigned copy.
-    Q_INVOKABLE QString saveSignature(const QString &name, const QString &organization = {}, const QString &certId = {});
+    Q_INVOKABLE QString saveSignature(const QString &name, const QString &organization = {}, const QString &certId = {},
+                                      const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     Q_INVOKABLE void removeSignature(const QString &name);
     Q_INVOKABLE void clearNotice();
 
     // The signing certificates of the app's NSS database: [{id, name, organization}].
-    Q_INVOKABLE QVariantList signingCertificates() const;
+    Q_INVOKABLE QVariantList signingCertificates();
+    Q_INVOKABLE QStringList tokenNames() const;
+    Q_INVOKABLE QString tokenIdentity(const QString &tokenName) const;
+    Q_INVOKABLE QVariantList tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity);
+    Q_INVOKABLE void submitTokenPin(const QString &pin);
+    Q_INVOKABLE void cancelTokenPin();
     // The certificate bound to a saved signature, or "".
     Q_INVOKABLE QString signatureKey(const QString &name) const;
 
@@ -101,6 +109,8 @@ signals:
     void certificateImportNeedsPassword();
     void certificateImported(QString nickname);
     void certificateImportFailed(QString message);
+    void tokenPinRequested(QString tokenName);
+    void tokenPinResponse(QString pin, bool cancelled);
     void saved();
 
 private:

@@ -33,7 +33,23 @@ A signature can also seal the copies you save with it. Sealing is off by default
 
 A sealed copy carries an invisible PKCS#7 signature over the whole document, the kind every PDF viewer understands, so any change made after you saved it shows up there. Copies saved with an unsealed signature are saved as before.
 
-The certificates are self-signed, so a seal proves the file wasn't changed, not who signed it, and some PDF viewers say its signer is unknown. They're stored without a password in `~/.local/share/signed/certificates/`, which is created only once you make or import one: sealing never prompts, but anyone using this computer can seal with them.
+Certificates created by Signed are self-signed: they show whether the file was changed, but do not independently establish the signer's identity. Imported and hardware-token certificates depend on the viewer's trust configuration. Software certificates are stored in `~/.local/share/signed/certificates/`; Signed-created keys have no password, so anyone using this computer can seal with them.
+
+## Hardware tokens and signed text
+
+Signed can use a PKCS#11 token through NSS. With every Signed window closed, register a **trusted** vendor library in Signed's own certificate database:
+
+```sh
+signed token-module /absolute/path/to/vendor-pkcs11.so
+```
+
+A PKCS#11 module is executable code with the same permissions as Signed; only register a library you trust. Restart Signed after registration. The module and token must be present when signing. For a new token, choose **Unlock a token…**, select it, enter the PIN in the application, and select its certificate. Do not enter a PIN on the command line or send it to anyone. A wrong PIN may lock the device; Signed does not automatically retry.
+
+Choose **Sign with text** to place editable text instead of a handwritten signature image and bind it to a certificate. A saved signature image can also be bound to a certificate. The text or image is a visual annotation, not proof of identity: the PDF's cryptographic signature must be checked in a PDF viewer. Signed saves a certificate-backed copy only after every requested signature succeeds; cancellation and signing errors leave an existing destination untouched.
+
+For later operations Signed stores public certificate metadata, including a fingerprint and a hash of the token's reported manufacturer, model and serial number, not the PIN. It checks these values at signing and verifies the resulting signature against the selected certificate before publishing the copy. A device serial is not cryptographic attestation: a malicious driver or cloned device can lie about it. The certificate fingerprint is fixed when the certificate is selected; verify the certificate at that point. This does not defend against a compromised computer or prove a particular physical device. A PIN may still be required for every signing operation when the token enforces it.
+
+Token signing requires Poppler 26.09 or newer. The resulting token signature uses `ETSI.CAdES.detached`; the checks above establish cryptographic integrity, not qualified-signature status, certificate trust or revocation, trusted timestamping, long-term validation, or legal acceptance. Recipients' viewers may not trust the certificate issuer. The token integration is experimental and requires independent security review before production use.
 
 ## Use Signed from the command line
 
@@ -83,7 +99,7 @@ Letter keys do nothing while you're typing.
 - Password-protected PDFs can't be opened.
 - Form fields aren't filled in as fields; place text over them instead.
 - Signatures come from images; there's no drawing with the mouse.
-- A digital seal is self-signed: it shows the file is unchanged, but it isn't a qualified electronic signature (QES).
+- Certificates created by Signed are self-signed and are not qualified electronic signatures (QES). External certificate trust and legal status depend on the certificate, device, validation and applicable requirements.
 
 ## Requirements
 
@@ -101,7 +117,7 @@ With CMake:
 ./build/signed open some.pdf
 ```
 
-Run the tests (offscreen, including the command line) with `./bin/test`.
+Run the tests (offscreen, including the command line) with `./bin/test`. The SoftHSM integration test uses an isolated token and test keys to cover signing, cached certificate selection, a wrong PIN, cancellation, and token/certificate replacement. It needs SoftHSM, OpenSC, OpenSSL, `pdfsig`, and Poppler 26.09 or newer; otherwise that test is skipped. It uses `LD_PRELOAD` only for the test process to work around a SoftHSM/NSS shutdown crash; this is not a workaround for real tokens.
 
 ## License
 

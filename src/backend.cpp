@@ -3,8 +3,13 @@
 #include <QDate>
 #include <QDir>
 #include <QFileInfo>
+#include <QEventLoop>
 #include <QLocale>
-#include <QSet>
+#include <QMap>
+#include <QMetaMethod>
+#include <QTemporaryDir>
+
+#include <cstdio>
 
 
 #include <poppler-qt6.h>
@@ -18,6 +23,11 @@ namespace {
 
 constexpr qreal DefaultSignatureWidth = 108;  // an inch and a half
 constexpr qreal DefaultTextSize = 12;
+
+bool isSha256Hex(const QString &value) {
+    const QByteArray text = value.toLatin1();
+    return text.size() == 64 && QByteArray::fromHex(text).toHex() == text;
+}
 
 bool samePath(const QString &a, const QString &b) {
     const QFileInfo left(a), right(b);
@@ -148,34 +158,47 @@ bool Backend::saveTo(const QString &target) {
     }
 
     const QList<Item> items = m_items.items();
-    const Stamper::Result result = Stamper::stamp(m_path, target, m_items.stamps());
+    struct Binding { QString identity; QString fingerprint; };
+    QMap<QString, Binding> bindings;
+    for (const Item &item : items) {
+        const QString &key = item.certificateId;
+        if (key.isEmpty())
+            continue;
+        const Binding binding{item.tokenIdentity, item.certificateFingerprint};
+        if ((key.contains(QLatin1Char(':')) && (!isSha256Hex(binding.identity) || !isSha256Hex(binding.fingerprint))) ||
+            (bindings.contains(key) && (bindings.value(key).identity != binding.identity ||
+                                        bindings.value(key).fingerprint != binding.fingerprint))) {
+            setNotice(tr("Token identity changed or is unavailable. Select the certificate again."));
+            return false;
+        }
+        bindings.insert(key, binding);
+    }
+
+    std::unique_ptr<QTemporaryDir> transaction;
+    QString output = target;
+    if (!bindings.isEmpty()) {
+        const QFileInfo targetInfo(target);
+        transaction = std::make_unique<QTemporaryDir>(targetInfo.absoluteDir().filePath(QStringLiteral(".signed-XXXXXX")));
+        if (!transaction->isValid()) {
+            setNotice(tr("Couldn't save: %1").arg(tr("Could not create a temporary directory.")));
+            return false;
+        }
+        output = transaction->filePath(QStringLiteral("document.pdf"));
+    }
+    const Stamper::Result result = Stamper::stamp(m_path, output, m_items.stamps());
     if (!result.error.isEmpty()) {
         setNotice(tr("Couldn't save: %1").arg(result.error));
         return false;
     }
-    m_savedItems = items;
-    emit dirtyChanged();
-    emit saved();
 
-    // The cryptographic layer is opt-in: only a signature someone gave a
-    // certificate signs the copy, one pass per distinct certificate. A
-    // failure never loses the save.
-    QSet<QString> boundKeys;
-    for (const Item &item : m_items.items()) {
-        if (item.kind != Item::Signature)
-            continue;
-        const QString key = m_settings->value(QStringLiteral("signatureKey/") + m_signatureNames.value(item.imageId)).toString();
-        if (!key.isEmpty())
-            boundKeys.insert(key);
-    }
-    const QList<Signer::Certificate> available = boundKeys.isEmpty() ? QList<Signer::Certificate>() : Signer::certificates();
+    const QList<Signer::Certificate> available = bindings.isEmpty() ? QList<Signer::Certificate>() : Signer::certificates();
     QString failure;
     bool cancelled = false;
     QStringList signedWith;
-    if (!boundKeys.isEmpty()) {
-        QStringList ids = boundKeys.values();
-        ids.sort();
-        for (const QString &id : ids) {
+    if (!bindings.isEmpty()) {
+        for (auto it = bindings.cbegin(); it != bindings.cend(); ++it) {
+            const QString &id = it.key();
+            const Binding &binding = it.value();
             QString description = id;
             for (const Signer::Certificate &cert : available) {
                 if (cert.nickname != id)
@@ -183,23 +206,88 @@ bool Backend::saveTo(const QString &target) {
                 description = cert.commonName.isEmpty() ? cert.nickname : cert.commonName;
                 break;
             }
-            const Signer::Result outcome = Signer::sign(target, id);
+            QString pin;
+            const int separator = id.indexOf(QLatin1Char(':'));
+            if (separator > 0) {
+                const QString tokenName = id.left(separator);
+                if (tokenIdentity(tokenName) != binding.identity) {
+                    failure = tr("Token identity changed or is unavailable. Select the certificate again.");
+                    break;
+                }
+                if (!isSignalConnected(QMetaMethod::fromSignal(&Backend::tokenPinRequested))) {
+                    failure = tr("Token certificate unavailable. Check the token and PIN before retrying.");
+                    break;
+                }
+                QEventLoop wait;
+                bool pinCancelled = true;
+                bool answered = false;
+                const auto connection = connect(this, &Backend::tokenPinResponse, &wait,
+                                                [&](const QString &value, bool wasCancelled) {
+                    pin = value;
+                    pinCancelled = wasCancelled;
+                    answered = true;
+                    wait.quit();
+                });
+                emit tokenPinRequested(tokenName);
+                if (!answered)
+                    wait.exec();
+                disconnect(connection);
+                if (pinCancelled) {
+                    cancelled = true;
+                    break;
+                }
+                if (tokenIdentity(tokenName) != binding.identity) {
+                    pin.fill(QChar());
+                    pin.clear();
+                    failure = tr("Token identity changed or is unavailable. Select the certificate again.");
+                    break;
+                }
+                const auto tokenCertificates = Signer::certificates(tokenName, pin);
+                const auto match = std::find_if(tokenCertificates.cbegin(), tokenCertificates.cend(), [&](const auto &cert) {
+                    return cert.nickname == id && QString::fromLatin1(cert.fingerprint.toHex()) == binding.fingerprint;
+                });
+                if (match == tokenCertificates.cend() || tokenIdentity(tokenName) != binding.identity) {
+                    pin.fill(QChar());
+                    pin.clear();
+                    failure = tr("Token certificate unavailable. Check the token and PIN before retrying.");
+                    break;
+                }
+                if (!match->commonName.isEmpty())
+                    description = match->commonName;
+            }
+            const Signer::Result outcome = Signer::sign(output, id, pin, binding.fingerprint);
+            pin.fill(QChar());
+            pin.clear();
             if (!outcome.ok) {
                 failure = outcome.error;
                 cancelled = outcome.cancelled;
+                break;
+            }
+            if (separator > 0 && tokenIdentity(id.left(separator)) != binding.identity) {
+                failure = tr("Token identity changed or is unavailable. Select the certificate again.");
                 break;
             }
             signedWith.append(description);
         }
     }
 
-    // A failure outranks a partial success: a copy missing one of its
-    // certificates must say so.
-    if (cancelled)
-        setNotice(tr("Saved %1, but signing was cancelled.").arg(QFileInfo(target).fileName()));
-    else if (!failure.isEmpty())
-        setNotice(tr("Saved %1, but signing failed: %2").arg(QFileInfo(target).fileName(), failure));
-    else if (!signedWith.isEmpty())
+    if (cancelled) {
+        setNotice(tr("Signing was cancelled; no file was saved."));
+        return false;
+    }
+    if (!failure.isEmpty()) {
+        setNotice(tr("Signing failed; no file was saved: %1").arg(failure));
+        return false;
+    }
+    if (transaction && std::rename(QFile::encodeName(output).constData(), QFile::encodeName(target).constData()) != 0) {
+        setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(target).fileName())));
+        return false;
+    }
+    m_savedItems = items;
+    emit dirtyChanged();
+    emit saved();
+
+    if (!signedWith.isEmpty())
         setNotice(tr("Saved %1, signed with %2").arg(QFileInfo(target).fileName(), signedWith.join(QStringLiteral(", "))));
     else
         setNotice(result.warning.isEmpty() ? tr("Saved %1").arg(QFileInfo(target).fileName()) : result.warning);
@@ -221,7 +309,10 @@ int Backend::placeSignature(const QString &name, int page, qreal centerX, qreal 
     width = std::min(width, pageWidth(page) * .8);
     const qreal height = width * image.height() / image.width();
     const int row = m_items.addSignature(page, image,
-                                         QRectF(centerX - width / 2, centerY - height / 2, width, height));
+                                         QRectF(centerX - width / 2, centerY - height / 2, width, height),
+                                         m_settings->value("signatureKey/" + name).toString(),
+                                         m_settings->value("signatureTokenIdentity/" + name).toString(),
+                                         m_settings->value("signatureCertFingerprint/" + name).toString());
     m_settings->setValue("lastSignature", name);
     m_signatureNames.insert(m_items.items().at(row).imageId, name);
     emit lastSignatureChanged();
@@ -241,6 +332,19 @@ int Backend::placeText(int page, qreal x, qreal centerY, const QString &text, bo
     const QSizeF size = probe.size();
     const qreal left = fromLeft ? x : x - size.width() / 2;
     return m_items.addText(page, left, centerY - size.height() / 2, text, probe.fontSize);
+}
+
+int Backend::placeSignedText(int page, qreal x, qreal centerY, const QString &text, const QString &certificateId,
+                             const QString &tokenIdentity, const QString &certificateFingerprint) {
+    if (page < 0 || page >= pageCount() || text.trimmed().isEmpty() || certificateId.isEmpty() ||
+        (certificateId.contains(QLatin1Char(':')) && (!isSha256Hex(tokenIdentity) || !isSha256Hex(certificateFingerprint))))
+        return -1;
+    Item probe;
+    probe.text = text;
+    probe.fontSize = textSize();
+    const QSizeF size = probe.size();
+    return m_items.addSignedText(page, x - size.width() / 2, centerY - size.height() / 2,
+                                 text, probe.fontSize, certificateId, tokenIdentity, certificateFingerprint);
 }
 
 // The locale's own short date, with the full year: a signed document should
@@ -304,7 +408,8 @@ QImage Backend::previewImage(const QString &which) const {
     return which.startsWith(QLatin1String("source")) ? m_previewSource : m_preview;
 }
 
-QString Backend::saveSignature(const QString &name, const QString &organization, const QString &certId) {
+QString Backend::saveSignature(const QString &name, const QString &organization, const QString &certId,
+                               const QString &tokenIdentity, const QString &certificateFingerprint) {
     if (const QString invalid = m_signatures->validateName(name); !invalid.isEmpty())
         return invalid;
     if (m_preview.isNull())
@@ -321,6 +426,21 @@ QString Backend::saveSignature(const QString &name, const QString &organization,
             return failure;
     }
 
+    const QString keyName = name.trimmed();
+    const QString previousKey = m_settings->value("signatureKey/" + keyName).toString();
+    QString boundIdentity = tokenIdentity;
+    QString boundFingerprint = certificateFingerprint;
+    if (bound == previousKey && !bound.isEmpty()) {
+        if (boundIdentity.isEmpty())
+            boundIdentity = m_settings->value("signatureTokenIdentity/" + keyName).toString();
+        if (boundFingerprint.isEmpty())
+            boundFingerprint = m_settings->value("signatureCertFingerprint/" + keyName).toString();
+    }
+    if (bound.contains(QLatin1Char(':')) &&
+        (!isSha256Hex(boundIdentity) || !isSha256Hex(boundFingerprint) ||
+         this->tokenIdentity(bound.section(QLatin1Char(':'), 0, 0)) != boundIdentity))
+        return tr("Token identity changed or is unavailable. Select the certificate again.");
+
     const QString error = m_signatures->add(name, m_preview);
     if (!error.isEmpty()) {
         if (certId == QLatin1String("new"))
@@ -330,9 +450,15 @@ QString Backend::saveSignature(const QString &name, const QString &organization,
     // A replaced signature should start at its new natural size.
     m_settings->remove("signatureWidth/" + name.trimmed());
     if (bound.isEmpty())
-        m_settings->remove("signatureKey/" + name.trimmed());
+        m_settings->remove("signatureKey/" + keyName);
     else
-        m_settings->setValue("signatureKey/" + name.trimmed(), bound);
+        m_settings->setValue("signatureKey/" + keyName, bound);
+    m_settings->remove("signatureTokenIdentity/" + keyName);
+    m_settings->remove("signatureCertFingerprint/" + keyName);
+    if (!boundIdentity.isEmpty())
+        m_settings->setValue("signatureTokenIdentity/" + keyName, boundIdentity);
+    if (!boundFingerprint.isEmpty())
+        m_settings->setValue("signatureCertFingerprint/" + keyName, boundFingerprint);
     m_settings->setValue("lastSignature", name.trimmed());
     emit lastSignatureChanged();
     m_previewSource = {};
@@ -350,6 +476,8 @@ void Backend::removeSignature(const QString &name) {
     }
     m_settings->remove("signatureWidth/" + name);
     m_settings->remove("signatureKey/" + name);
+    m_settings->remove("signatureTokenIdentity/" + name);
+    m_settings->remove("signatureCertFingerprint/" + name);
     emit lastSignatureChanged();
 }
 
@@ -388,14 +516,100 @@ void Backend::import(const QString &path, const QString &password) {
     }
 }
 
-QVariantList Backend::signingCertificates() const {
+void Backend::submitTokenPin(const QString &pin) {
+    emit tokenPinResponse(pin, false);
+}
+
+void Backend::cancelTokenPin() {
+    emit tokenPinResponse({}, true);
+}
+
+QStringList Backend::tokenNames() const {
+    return Signer::tokenNames();
+}
+
+QString Backend::tokenIdentity(const QString &tokenName) const {
+    return QString::fromLatin1(Signer::tokenIdentity(tokenName).toHex());
+}
+
+QVariantList Backend::signingCertificates() {
+    QVariantList available = tokenSigningCertificates({}, {}, {});
+    const QVariantList cached = m_settings->value("tokenCertificates").toList();
+    for (const QVariant &entry : cached) {
+        const QVariantMap cert = entry.toMap();
+        const QString id = cert.value("id").toString();
+        const QString identity = cert.value("tokenIdentity").toString();
+        const QString fingerprint = cert.value("fingerprint").toString();
+        const int separator = id.indexOf(QLatin1Char(':'));
+        if (separator <= 0 || !isSha256Hex(identity) || !isSha256Hex(fingerprint) ||
+            tokenIdentity(id.left(separator)) != identity)
+            continue;
+        bool ambiguousCache = false;
+        for (const QVariant &otherEntry : cached) {
+            const QVariantMap other = otherEntry.toMap();
+            if (other.value("id").toString() == id &&
+                (other.value("tokenIdentity").toString() != identity || other.value("fingerprint").toString() != fingerprint)) {
+                ambiguousCache = true;
+                break;
+            }
+        }
+        if (ambiguousCache)
+            continue;
+        bool alreadyPresent = false;
+        for (auto it = available.begin(); it != available.end(); ++it) {
+            const QVariantMap current = it->toMap();
+            if (current.value("id").toString() != id)
+                continue;
+            alreadyPresent = true;
+            if (current.value("fingerprint").toString() != fingerprint ||
+                current.value("tokenIdentity").toString() != identity)
+                available.erase(it);
+            break;
+        }
+        if (!alreadyPresent)
+            available.append(cert);
+    }
+    return available;
+}
+
+QVariantList Backend::tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity) {
+    if (!tokenName.isEmpty() && (expectedIdentity.size() != 64 || tokenIdentity(tokenName) != expectedIdentity))
+        return {};
+    const auto certificates = Signer::certificates(tokenName, pin);
+    if (!tokenName.isEmpty() && tokenIdentity(tokenName) != expectedIdentity)
+        return {};
     QVariantList out;
-    for (const Signer::Certificate &cert : Signer::certificates())
+    for (const Signer::Certificate &cert : certificates) {
+        QString identity;
+        if (!tokenName.isEmpty() && cert.nickname.startsWith(tokenName + QLatin1Char(':')))
+            identity = expectedIdentity;
+        else if (tokenName.isEmpty() && cert.nickname.contains(QLatin1Char(':')))
+            identity = tokenIdentity(cert.nickname.section(QLatin1Char(':'), 0, 0));
         out.append(QVariantMap{
             {"id", cert.nickname},
             {"name", cert.commonName},
             {"organization", cert.organization},
+            {"fingerprint", QString::fromLatin1(cert.fingerprint.toHex())},
+            {"tokenIdentity", identity},
         });
+    }
+    if (!tokenName.isEmpty()) {
+        QVariantList cached = m_settings->value("tokenCertificates").toList();
+        for (const QVariant &entry : out) {
+            const QVariantMap cert = entry.toMap();
+            const QString id = cert.value("id").toString();
+            if (!id.startsWith(tokenName + QLatin1Char(':')) || !isSha256Hex(cert.value("fingerprint").toString()))
+                continue;
+            for (auto it = cached.begin(); it != cached.end();) {
+                if (it->toMap().value("id").toString() == id)
+                    it = cached.erase(it);
+                else
+                    ++it;
+            }
+            cached.append(cert);
+        }
+        m_settings->setValue("tokenCertificates", cached);
+    }
     return out;
 }
 
