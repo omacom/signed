@@ -20,7 +20,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasDocument READ hasDocument NOTIFY documentChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY documentChanged)
     Q_PROPERTY(int pageCount READ pageCount NOTIFY documentChanged)
-    Q_PROPERTY(int generation READ generation NOTIFY documentChanged)
+    Q_PROPERTY(int generation READ generation NOTIFY generationChanged)
     Q_PROPERTY(qreal widestPage READ widestPage NOTIFY documentChanged)
     Q_PROPERTY(bool dirty READ dirty NOTIFY dirtyChanged)
     Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
@@ -93,6 +93,7 @@ public:
 
 signals:
     void documentChanged();
+    void generationChanged();
     void dirtyChanged();
     void noticeChanged();
     void lastSignatureChanged();

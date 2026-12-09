@@ -16,9 +16,9 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include <cmath>
-#include <cstdio>
 #include <exception>
 
+#include "atomicfile.h"
 #include "textlayout.h"
 
 namespace {
@@ -179,16 +179,18 @@ QList<QSizeF> pageSizes(const QString &source, QString *error) {
 
 Result stamp(const QString &source, const QString &target, const QList<Stamp> &stamps) {
     Result result;
-    const QFileInfo targetInfo(target);
+    const QString destination = AtomicFile::resolveTarget(target);
+    const QFileInfo destinationInfo(destination);
     QTemporaryDir work;
     if (!work.isValid())
         return {tr("Could not create a temporary directory."), {}};
 
-    // The finished file is written beside the target and renamed over it, so a
-    // failure never leaves a half-written or clobbered file behind.
-    QTemporaryFile output(targetInfo.absoluteDir().filePath(QStringLiteral(".%1.XXXXXX").arg(targetInfo.fileName())));
+    // The finished file is written beside the resolved destination and renamed
+    // over it, so a failure never leaves a half-written or clobbered file
+    // behind (including when source and target are the same file or a symlink).
+    QTemporaryFile output(AtomicFile::siblingTempPattern(destination));
     if (!output.open())
-        return {tr("Can't write to %1.").arg(targetInfo.absolutePath()), {}};
+        return {tr("Can't write to %1.").arg(destinationInfo.absolutePath()), {}};
     output.close();
 
     try {
@@ -249,13 +251,9 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         return {describe(e), {}};
     }
 
-    if (std::rename(QFile::encodeName(output.fileName()).constData(), QFile::encodeName(target).constData()) != 0) {
-        QFile::remove(output.fileName());
-        return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
-    }
+    if (!AtomicFile::replace(output.fileName(), destination))
+        return {tr("Could not save %1.").arg(destinationInfo.fileName()), {}};
     output.setAutoRemove(false);
-    QFile(target).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ReadGroup | QFileDevice::ReadOther);
     return result;
 }
 

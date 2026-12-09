@@ -16,6 +16,8 @@
 #include <poppler-form.h>
 #include <poppler-qt6.h>
 
+#include "atomicfile.h"
+
 namespace Signer {
 
 namespace {
@@ -196,16 +198,18 @@ Result sign(const QString &path, const QString &certNickname) {
     if (const QString failure = ensureBackend(false); !failure.isEmpty())
         return {false, false, failure};
 
-    std::unique_ptr<Poppler::Document> document = Poppler::Document::load(path);
+    const QString destination = AtomicFile::resolveTarget(path);
+    std::unique_ptr<Poppler::Document> document = Poppler::Document::load(destination);
     if (!document)
         return {false, false, tr("the PDF couldn't be reopened for signing")};
     std::unique_ptr<Poppler::PDFConverter> converter = document->pdfConverter();
     if (!converter)
         return {false, false, tr("this poppler can't sign")};
 
-    // poppler signs to a new file; a temp sibling keeps a failure from
-    // touching what's already there.
-    QTemporaryFile temp(QFileInfo(path).absolutePath() + QStringLiteral("/.signed-XXXXXX.pdf"));
+    // poppler signs to a new file; a temp sibling beside the resolved
+    // destination keeps a failure from touching what's already there and
+    // preserves symlinks.
+    QTemporaryFile temp(QFileInfo(destination).absolutePath() + QStringLiteral("/.signed-XXXXXX.pdf"));
     temp.setAutoRemove(false);
     if (!temp.open())
         return {false, false, tr("couldn't create a temporary file")};
@@ -245,16 +249,27 @@ Result sign(const QString &path, const QString &certNickname) {
         }
     }
 
+    // Release poppler's handles to the original and temp files before syncing
+    // and renaming into place.
+    converter.reset();
+    document.reset();
+
+    if (!AtomicFile::syncFile(tempName)) {
+        QFile::remove(tempName);
+        return {false, false, tr("the file couldn't be written")};
+    }
+
     // The temp file was created private; the signed copy keeps the
     // permissions the unsigned one had.
-    QFile::setPermissions(tempName, QFile::permissions(path));
+    QFile::setPermissions(tempName, QFile::permissions(destination));
 
     // Swap the signed temp file into place in one step, so a crash leaves
     // either the unsigned copy or the signed one, never neither.
-    if (std::rename(QFile::encodeName(tempName).constData(), QFile::encodeName(path).constData()) != 0) {
+    if (std::rename(QFile::encodeName(tempName).constData(), QFile::encodeName(destination).constData()) != 0) {
         QFile::remove(tempName);
         return {false, false, tr("the signed file couldn't replace the original")};
     }
+    AtomicFile::syncDirectory(QFileInfo(destination).absolutePath());
     return {true, false, {}};
 }
 

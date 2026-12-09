@@ -164,7 +164,44 @@ class CliTests(unittest.TestCase):
 
         self.assertIn('--force', self.signed('sign', self.pdf, 'out.pdf', '--items', 'items.json', code=1).stderr)
         self.signed('sign', self.pdf, 'out.pdf', '--items', '-', '--force', stdin=json.dumps(items))
-        self.assertIn('new name', self.signed('sign', self.pdf, self.pdf, '--items', 'items.json', code=1).stderr)
+
+    def test_sign_in_place(self):
+        self.add_signature()
+        items = [{'signature': 'Alex Morgan', 'page': 2, 'x': 80, 'bottom': 190, 'width': 120},
+                 {'text': 'Alex Morgan', 'page': 1, 'x': 80, 'y': 100, 'size': 14},
+                 {'date': True, 'page': 1, 'x': 300, 'y': 100}]
+        (self.root / 'items.json').write_text(json.dumps({'items': items}))
+        self.pdf.chmod(0o600)
+        original = self.pdf.read_bytes()
+
+        # Without --force, replacing the original is refused and leaves it untouched.
+        self.assertIn('--force', self.signed('sign', self.pdf, self.pdf, '--items', 'items.json', code=1).stderr)
+        self.assertEqual(self.pdf.read_bytes(), original)
+
+        # Invalid items with --force still leave the original untouched and no temp files behind.
+        self.signed('sign', self.pdf, self.pdf, '--item', '{"text": "x", "page": 9, "x": 0, "y": 0}', '--force', code=1)
+        self.assertEqual(self.pdf.read_bytes(), original)
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith('.')], [])
+
+        # With --force, the original is atomically replaced in place with permissions preserved.
+        result = self.json('sign', self.pdf, self.pdf, '--items', 'items.json', '--force')
+        self.assertEqual(result['output'], str(self.pdf.resolve()))
+        self.assertEqual(self.pdf.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith('.')], [])
+        lines = {line['text']: line for line in self.json('text', self.pdf, '--page', '1')['lines']}
+        self.assertAlmostEqual(lines['Alex Morgan']['y'], 100, delta=4)
+        self.assertIn(result['items'][2]['text'], lines)
+        self.assertEqual(len(self.json('pages', self.pdf)['pages']), 2)
+
+        # Replacing through a symlink updates the real PDF and preserves the symlink and permissions.
+        link = self.root / 'alias.pdf'
+        link.symlink_to(self.pdf)
+        self.signed('sign', self.pdf, link, '--item', '{"text": "ViaLink", "page": 1, "x": 80, "y": 140}', '--force')
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.pdf.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith('.')], [])
+        lines = {line['text']: line for line in self.json('text', self.pdf, '--page', '1')['lines']}
+        self.assertIn('ViaLink', lines)
 
     def test_sign_reports_every_problem(self):
         self.add_signature()

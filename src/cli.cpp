@@ -444,7 +444,7 @@ QString readPlacement(const QJsonValue &value, int index, const QList<QSizeF> &s
 int sign(const QStringList &arguments) {
     Command command("sign", "Write a signed copy of a PDF with signatures, text, and dates placed on it. "
                             "See signed help items for the item format.",
-                    "pdf", "PDF to sign; it is never changed");
+                    "pdf", "PDF to sign");
     command.parser.addPositionalArgument("output", "Where to write the signed copy", "<output>");
     command.parser.addOption({"items", "JSON file with the items to place, or - for standard input", "file"});
     command.parser.addOption({"item", "One item as a JSON object; repeat for more", "json"});
@@ -456,8 +456,6 @@ int sign(const QStringList &arguments) {
         return fail("Name the PDF and the output: signed sign <pdf> <output> --items items.json");
     if (!target.endsWith(".pdf", Qt::CaseInsensitive))
         return fail("Name an output file ending in .pdf.");
-    if (samePath(source, target))
-        return fail("Write the signed copy under a new name; the original stays as it is.");
     if (QFileInfo::exists(target) && !command.parser.isSet("force"))
         return fail(target + " already exists. Pass --force to replace it.");
     if (!loadPdf(source))

@@ -2,13 +2,17 @@
 
 #include <QDate>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QSet>
+#include <QTemporaryFile>
 
+#include <sys/stat.h>
 
 #include <poppler-qt6.h>
 
+#include "atomicfile.h"
 #include "filepicker.h"
 #include "pageprovider.h"
 #include "signer.h"
@@ -24,6 +28,38 @@ bool samePath(const QString &a, const QString &b) {
     if (left.exists() && right.exists())
         return left.canonicalFilePath() == right.canonicalFilePath();
     return left.absoluteFilePath() == right.absoluteFilePath();
+}
+
+struct FileId {
+    dev_t dev = 0;
+    ino_t ino = 0;
+    bool valid = false;
+    bool operator==(const FileId &other) const = default;
+};
+
+FileId fileId(const QString &path) {
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+        return {};
+    return {st.st_dev, st.st_ino, true};
+}
+
+bool copyFileContents(QFile &in, QFile &out) {
+    char buffer[65536];
+    while (true) {
+        const qint64 n = in.read(buffer, sizeof(buffer));
+        if (n < 0)
+            return false;
+        if (n == 0)
+            return in.error() == QFileDevice::NoError;
+        qint64 written = 0;
+        while (written < n) {
+            const qint64 w = out.write(buffer + written, n - written);
+            if (w <= 0)
+                return false;
+            written += w;
+        }
+    }
 }
 
 }
@@ -123,10 +159,12 @@ bool Backend::openUrl(const QUrl &url) {
     if (m_pages)
         m_pages->setDocument(m_path, m_generation);
     m_items.clear();
+    m_signatureNames.clear();
     m_items.setPageSizes(sizes);
     m_savedItems.clear();
     m_settings->setValue("folder", QFileInfo(m_path).absolutePath());
     setNotice({});
+    emit generationChanged();
     emit documentChanged();
     emit dirtyChanged();
     return true;
@@ -142,32 +180,89 @@ void Backend::save() {
 bool Backend::saveTo(const QString &target) {
     if (!hasDocument() || target.isEmpty())
         return false;
-    if (samePath(target, m_path)) {
-        setNotice(tr("Save the signed copy under a new name — the original stays as it is."));
-        return false;
-    }
 
+    const FileId sourceBefore = fileId(m_path);
+    const FileId targetBefore = fileId(target);
+    const bool sameBefore = samePath(target, m_path) || (targetBefore.valid && targetBefore == sourceBefore);
     const QList<Item> items = m_items.items();
-    const Stamper::Result result = Stamper::stamp(m_path, target, m_items.stamps());
-    if (!result.error.isEmpty()) {
-        setNotice(tr("Couldn't save: %1").arg(result.error));
-        return false;
+    const QList<Stamp> stamps = m_items.stamps();
+    const QString destination = AtomicFile::resolveTarget(target);
+
+    if (stamps.isEmpty()) {
+        // Nothing new to stamp: avoid rewriting the PDF through qpdf, which
+        // would invalidate any existing digital seal on the source file.
+        if (!QFileInfo(m_path).isFile()) {
+            setNotice(tr("Couldn't save: %1").arg(tr("Can't find %1.").arg(QFileInfo(m_path).fileName())));
+            return false;
+        }
+        if (!sameBefore) {
+            QFile in(m_path);
+            if (!in.open(QIODevice::ReadOnly)) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Can't read %1: %2").arg(QFileInfo(m_path).fileName(), in.errorString())));
+                return false;
+            }
+            QTemporaryFile copy(AtomicFile::siblingTempPattern(destination));
+            if (!copy.open()) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Can't write to %1.").arg(QFileInfo(destination).absolutePath())));
+                return false;
+            }
+            const QString copyPath = copy.fileName();
+            const bool copied = copyFileContents(in, copy) && copy.flush();
+            copy.close();
+            if (!copied || copy.error() != QFileDevice::NoError) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+                return false;
+            }
+            if (!AtomicFile::replace(copyPath, destination)) {
+                copy.setAutoRemove(false);
+                setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+                return false;
+            }
+            copy.setAutoRemove(false);
+        }
+
+        m_savedItems = items;
+        emit dirtyChanged();
+        emit saved();
+        setNotice(tr("Saved %1").arg(QFileInfo(target).fileName()));
+        return true;
     }
-    m_savedItems = items;
-    emit dirtyChanged();
-    emit saved();
 
     // The cryptographic layer is opt-in: only a signature someone gave a
-    // certificate signs the copy, one pass per distinct certificate. A
-    // failure never loses the save.
+    // certificate signs the copy, one pass per distinct certificate. Collect
+    // the bound keys before a possible in-place reload clears m_items and
+    // m_signatureNames.
     QSet<QString> boundKeys;
-    for (const Item &item : m_items.items()) {
+    for (const Item &item : items) {
         if (item.kind != Item::Signature)
             continue;
         const QString key = m_settings->value(QStringLiteral("signatureKey/") + m_signatureNames.value(item.imageId)).toString();
         if (!key.isEmpty())
             boundKeys.insert(key);
     }
+
+    // When replacing the original in place with a digital seal, stage both
+    // stamping and every seal pass onto a sibling temp file first so a failed
+    // or cancelled seal never overwrites the original or clears placed items.
+    const bool stageInPlace = sameBefore && !boundKeys.isEmpty();
+    QTemporaryFile staged;
+    QString writeTarget = target;
+    if (stageInPlace) {
+        staged.setFileTemplate(AtomicFile::siblingTempPattern(destination));
+        if (!staged.open()) {
+            setNotice(tr("Couldn't save: %1").arg(tr("Can't write to %1.").arg(QFileInfo(destination).absolutePath())));
+            return false;
+        }
+        writeTarget = staged.fileName();
+        staged.close();
+    }
+
+    const Stamper::Result result = Stamper::stamp(m_path, writeTarget, stamps);
+    if (!result.error.isEmpty()) {
+        setNotice(tr("Couldn't save: %1").arg(result.error));
+        return false;
+    }
+
     const QList<Signer::Certificate> available = boundKeys.isEmpty() ? QList<Signer::Certificate>() : Signer::certificates();
     QString failure;
     bool cancelled = false;
@@ -183,7 +278,7 @@ bool Backend::saveTo(const QString &target) {
                 description = cert.commonName.isEmpty() ? cert.nickname : cert.commonName;
                 break;
             }
-            const Signer::Result outcome = Signer::sign(target, id);
+            const Signer::Result outcome = Signer::sign(writeTarget, id);
             if (!outcome.ok) {
                 failure = outcome.error;
                 cancelled = outcome.cancelled;
@@ -192,6 +287,44 @@ bool Backend::saveTo(const QString &target) {
             signedWith.append(description);
         }
     }
+
+    if (stageInPlace) {
+        if (cancelled || !failure.isEmpty()) {
+            setNotice(tr("Couldn't save: %1").arg(failure));
+            return false;
+        }
+        if (!AtomicFile::replace(writeTarget, destination)) {
+            staged.setAutoRemove(false);
+            setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+            return false;
+        }
+        staged.setAutoRemove(false);
+    }
+
+    const FileId sourceAfter = fileId(m_path);
+    const bool replacedSource = sameBefore && (!sourceBefore.valid || !sourceAfter.valid || sourceAfter != sourceBefore);
+
+    if (replacedSource) {
+        // The placed items are now baked into the open file on disk: clear
+        // them and reload the rendered pages so they aren't drawn or stamped twice.
+        const QList<QSizeF> sizes = Stamper::pageSizes(m_path);
+        if (!sizes.isEmpty()) {
+            m_pageSizes = sizes;
+            m_items.setPageSizes(sizes);
+        }
+        m_savedItems.clear();
+        m_signatureNames.clear();
+        m_items.clear();
+        ++m_generation;
+        if (m_pages)
+            m_pages->setDocument(m_path, m_generation);
+        emit generationChanged();
+        emit dirtyChanged();
+    } else {
+        m_savedItems = items;
+        emit dirtyChanged();
+    }
+    emit saved();
 
     // A failure outranks a partial success: a copy missing one of its
     // certificates must say so.

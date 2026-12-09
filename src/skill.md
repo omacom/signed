@@ -10,7 +10,7 @@ description: |
 # Signed
 
 Signed writes a signed copy of a PDF with signature images, text, and dates
-placed on its pages. The original is never changed. No command needs a display.
+placed on its pages. No command needs a display.
 
 Run `signed help items` first. It explains how to describe what to place and
 where, for this version of Signed.

@@ -1,9 +1,9 @@
 # Placing items with signed sign
 
 `signed sign <pdf> <output> --items items.json` writes a signed copy of the PDF
-with each item drawn on its page. The original is never changed. Items can
-also be passed one at a time with `--item '<json>'`, or on standard input
-with `--items -`.
+with each item drawn on its page. Pass `--force` to replace an existing file,
+including the original. Items can also be passed one at a time with
+`--item '<json>'`, or on standard input with `--items -`.
 
 The items file is a JSON array, or an object with an `"items"` array:
 
