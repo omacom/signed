@@ -7,9 +7,13 @@
 #include <QLocale>
 #include <QMap>
 #include <QMetaMethod>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <cstdio>
+#include <ctime>
+#include <sys/stat.h>
+#include <unistd.h>
 
 
 #include <poppler-qt6.h>
@@ -34,6 +38,48 @@ bool samePath(const QString &a, const QString &b) {
     if (left.exists() && right.exists())
         return left.canonicalFilePath() == right.canonicalFilePath();
     return left.absoluteFilePath() == right.absoluteFilePath();
+}
+
+// A process that dies mid-save leaves its ".signed-XXXXXX" directory, with an
+// unsigned copy in it, next to the target. Clear out the old ones: only
+// directories of that exact name, owned by this user, untouched for an hour,
+// holding nothing but regular files. Nothing is followed; anything else stays.
+void removeStaleTransactions(const QString &directory) {
+    constexpr time_t MaximumAge = 60 * 60;
+    static const QRegularExpression pattern(QStringLiteral("^\\.signed-[A-Za-z0-9]{6}$"));
+    const time_t cutoff = time(nullptr) - MaximumAge;
+    const QByteArray parent = QFile::encodeName(directory);
+
+    auto isOld = [&](const struct stat &info) { return info.st_mtime < cutoff; };
+    const QStringList names = QDir(directory).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    for (const QString &name : names) {
+        if (!pattern.match(name).hasMatch())
+            continue;
+        const QByteArray path = parent + '/' + QFile::encodeName(name);
+        struct stat info;
+        if (lstat(path.constData(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() || !isOld(info))
+            continue;
+
+        QDir inside(QFile::decodeName(path));
+        const QStringList entries = inside.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        bool removable = true;
+        QList<QByteArray> files;
+        for (const QString &entry : entries) {
+            const QByteArray file = path + '/' + QFile::encodeName(entry);
+            struct stat child;
+            if (lstat(file.constData(), &child) != 0 || !S_ISREG(child.st_mode) || child.st_uid != geteuid() ||
+                !isOld(child)) {
+                removable = false;
+                break;
+            }
+            files.append(file);
+        }
+        if (!removable)
+            continue;
+        for (const QByteArray &file : files)
+            unlink(file.constData());
+        rmdir(path.constData());
+    }
 }
 
 }
@@ -178,6 +224,7 @@ bool Backend::saveTo(const QString &target) {
     QString output = target;
     if (!bindings.isEmpty()) {
         const QFileInfo targetInfo(target);
+        removeStaleTransactions(targetInfo.absolutePath());
         transaction = std::make_unique<QTemporaryDir>(targetInfo.absoluteDir().filePath(QStringLiteral(".signed-XXXXXX")));
         if (!transaction->isValid()) {
             setNotice(tr("Couldn't save: %1").arg(tr("Could not create a temporary directory.")));

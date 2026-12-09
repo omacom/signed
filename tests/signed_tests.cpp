@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QPdfWriter>
 #include <QTemporaryDir>
+#include <utime.h>
 #include <QtTest>
 
 #include <poppler-form.h>
@@ -1085,6 +1086,60 @@ private slots:
         QVERIFY(backend.notice().contains(QStringLiteral("signed with #1 Morgan, Ærø")));
         QCOMPARE(int(Poppler::Document::load(sealed)->signatures().size()), 1);
     }
+    void savingClearsStaleTransactionDirectories() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage image(60, 30, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QCOMPARE(library.add("Test", image), QString());
+        settings.setValue("signatureKey/Test", Signer::certificates().at(0).nickname);
+
+        const QDateTime old = QDateTime::currentDateTime().addDays(-1);
+        auto makeLeftover = [&](const QString &name, bool aged) {
+            const QString path = dir.filePath(name);
+            QVERIFY(QDir().mkpath(path));
+            QFile file(path + "/document.pdf");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("unsigned");
+            file.close();
+            if (aged) {
+                struct utimbuf times{old.toSecsSinceEpoch(), old.toSecsSinceEpoch()};
+                QVERIFY(utime(QFile::encodeName(path + "/document.pdf").constData(), &times) == 0);
+                QVERIFY(utime(QFile::encodeName(path).constData(), &times) == 0);
+            }
+        };
+        makeLeftover(".signed-aaaaaa", true);   // stale: removed
+        makeLeftover(".signed-bbbbbb", false);  // recent: kept
+        makeLeftover(".signed-cccccc", true);   // stale but holds a subdirectory: kept
+        QVERIFY(QDir().mkpath(dir.filePath(".signed-cccccc/sub")));
+        makeLeftover(".signed-dddddd", true);   // stale but holds a symlink: kept
+        QVERIFY(QFile::link(source, dir.filePath(".signed-dddddd/link")));
+        makeLeftover(".signed-ee", true);       // not the transaction name: kept
+        makeLeftover("signed-ffffff", true);    // not hidden: kept
+        for (const char *name : {".signed-cccccc", ".signed-dddddd"}) {  // adding entries refreshed them
+            struct utimbuf times{old.toSecsSinceEpoch(), old.toSecsSinceEpoch()};
+            QVERIFY(utime(QFile::encodeName(dir.filePath(name)).constData(), &times) == 0);
+        }
+        // A symlink to a directory with a matching name is never followed.
+        makeLeftover("elsewhere", true);
+        QVERIFY(QFile::link(dir.filePath("elsewhere"), dir.filePath(".signed-gggggg")));
+
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("Test", 0, 100, 100) >= 0);
+        QVERIFY(backend.saveTo(dir.filePath("result.pdf")));
+
+        QVERIFY(!QFileInfo::exists(dir.filePath(".signed-aaaaaa")));
+        for (const char *kept : {".signed-bbbbbb", ".signed-cccccc", ".signed-dddddd", ".signed-ee", "signed-ffffff"})
+            QVERIFY2(QFileInfo::exists(dir.filePath(kept)), kept);
+        QVERIFY(QFileInfo(dir.filePath(".signed-gggggg")).isSymLink());
+        QVERIFY(QFileInfo::exists(dir.filePath("elsewhere/document.pdf")));
+        QVERIFY(QFileInfo::exists(source));
+    }
+
     void placedSealSurvivesLibraryChanges() {
         QTemporaryDir dir;
         const QString source = dir.filePath("source.pdf");
