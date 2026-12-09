@@ -599,6 +599,19 @@ int tokenModule(const QStringList &arguments) {
     const QFileInfo library(arguments.at(2));
     if (!library.isAbsolute() || !library.isFile() || !library.isReadable())
         return fail("The module must be an absolute path to a readable file.");
+    // The library is loaded into every Signed process, so it must be one only
+    // root can change: judged on the resolved path, after any symlinks.
+    const QFileInfo resolved(library.canonicalFilePath());
+    const QFileInfo parent(resolved.absolutePath());
+    const auto writableByOthers = [](const QFileInfo &info) {
+        return info.permissions() & (QFileDevice::WriteGroup | QFileDevice::WriteOther);
+    };
+    if (!resolved.isFile() || resolved.ownerId() != 0)
+        return fail(resolved.filePath() + " must be a regular file owned by root.");
+    if (writableByOthers(resolved))
+        return fail(resolved.filePath() + " must not be writable by its group or by others.");
+    if (parent.ownerId() != 0 || writableByOthers(parent))
+        return fail(parent.filePath() + " must be owned by root and not writable by its group or by others.");
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/signed/certificates";
     if (!QDir().mkpath(dir))
         return fail("Could not create the certificate database directory.");

@@ -139,6 +139,16 @@ class CliTests(unittest.TestCase):
             self.assertFalse(list(self.root.glob('.signed-*')))
             self.assertNotIn('123456', (self.root / 'config/token-test.ini').read_text())
 
+    def test_token_module_must_be_root_owned_and_not_writable(self):
+        module = self.root / 'libfake.so'
+        module.write_bytes(b'not a library')
+        (self.root / 'link.so').symlink_to(module)
+        for path in (module, self.root / 'link.so'):
+            self.assertIn('owned by root', self.signed('token-module', path, code=1).stderr)
+        self.signed('token-module', 'relative.so', code=1)
+        # Nothing was registered: no certificate database appeared.
+        self.assertFalse((self.root / 'data/signed/certificates').exists())
+
     def test_bare_signed_prints_help(self):
         self.assertIn('sign <pdf> <output>', self.signed().stdout)
         self.assertIn('--items', self.signed('help', 'sign').stdout)
