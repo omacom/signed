@@ -13,6 +13,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <cstdio>
+#include <sys/stat.h>
 
 #include <poppler-qt6.h>
 
@@ -602,16 +603,18 @@ int tokenModule(const QStringList &arguments) {
     // The library is loaded into every Signed process, so it must be one only
     // root can change: judged on the resolved path, after any symlinks.
     const QFileInfo resolved(library.canonicalFilePath());
-    const QFileInfo parent(resolved.absolutePath());
-    const auto writableByOthers = [](const QFileInfo &info) {
-        return info.permissions() & (QFileDevice::WriteGroup | QFileDevice::WriteOther);
-    };
-    if (!resolved.isFile() || resolved.ownerId() != 0)
+    if (!resolved.isFile())
         return fail(resolved.filePath() + " must be a regular file owned by root.");
-    if (writableByOthers(resolved))
-        return fail(resolved.filePath() + " must not be writable by its group or by others.");
-    if (parent.ownerId() != 0 || writableByOthers(parent))
-        return fail(parent.filePath() + " must be owned by root and not writable by its group or by others.");
+    const QString problem = moduleTrustProblem(resolved.filePath(), [](const QString &path, unsigned *owner, unsigned *mode) {
+        struct stat st;
+        if (stat(QFile::encodeName(path).constData(), &st) != 0)
+            return false;
+        *owner = st.st_uid;
+        *mode = st.st_mode;
+        return true;
+    });
+    if (!problem.isEmpty())
+        return fail(problem);
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/signed/certificates";
     if (!QDir().mkpath(dir))
         return fail("Could not create the certificate database directory.");
@@ -648,6 +651,33 @@ int help(const QStringList &arguments) {
     return 0;
 }
 
+}
+
+QString moduleTrustProblem(const QString &resolvedFile, const FileLookup &lookup) {
+    const auto problem = [&](const QString &path, const QString &what) -> QString {
+        unsigned owner = 1, mode = 0;
+        if (!lookup(path, &owner, &mode))
+            return "Could not inspect " + path + ".";
+        if (owner != 0)
+            return path + " must be " + what + " owned by root.";
+        if (mode & (S_IWGRP | S_IWOTH))
+            return path + " must not be writable by its group or by others.";
+        return {};
+    };
+    if (const QString file = problem(resolvedFile, "a regular file"); !file.isEmpty())
+        return file;
+    // Every ancestor, from "/" down: whoever can write to any of them can
+    // replace the directory below it, and with it the library.
+    QStringList directories;
+    for (QString path = QFileInfo(resolvedFile).absolutePath();; path = QFileInfo(path).absolutePath()) {
+        directories.prepend(path);
+        if (path == "/" || path.isEmpty())
+            break;
+    }
+    for (const QString &path : directories)
+        if (const QString bad = problem(path, "a directory"); !bad.isEmpty())
+            return bad;
+    return {};
 }
 
 QString cliSummary() {

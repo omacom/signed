@@ -23,6 +23,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "backend.h"
+#include "cli.h"
 #include "items.h"
 #include "signatures.h"
 #include "signer.h"
@@ -1048,6 +1049,40 @@ private slots:
         prctl(PR_SET_DUMPABLE, 1);
         QVERIFY(signedAgain);
         QCOMPARE(after, 0);
+    }
+
+    // A library is only as safe as every directory above it.
+    void moduleTrustChecksEveryDirectory() {
+        struct Entry { unsigned owner; unsigned mode; };
+        QMap<QString, Entry> tree{{"/", {0, 040755}},          {"/usr", {0, 040755}},
+                                  {"/usr/lib", {0, 040755}},   {"/usr/lib/pkcs11", {0, 040755}},
+                                  {"/usr/lib/pkcs11/m.so", {0, 0100755}}};
+        const FileLookup lookup = [&tree](const QString &path, unsigned *owner, unsigned *mode) {
+            if (!tree.contains(path))
+                return false;
+            *owner = tree[path].owner;
+            *mode = tree[path].mode;
+            return true;
+        };
+        const QString module = "/usr/lib/pkcs11/m.so";
+        QCOMPARE(moduleTrustProblem(module, lookup), QString());
+
+        tree["/usr"].mode = 040775;  // group-writable, two levels above
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr must not be writable"));
+        tree["/usr"].mode = 041777;  // sticky doesn't excuse it
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr must not be writable"));
+        tree["/usr"].mode = 040755;
+        tree["/"].mode = 040757;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/ must not be writable"));
+        tree["/"].mode = 040755;
+        tree["/usr/lib"].owner = 1000;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr/lib must be a directory owned by root"));
+        tree["/usr/lib"].owner = 0;
+        tree["/usr/lib/pkcs11/m.so"].mode = 0100775;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith(module + " must not be writable"));
+        tree["/usr/lib/pkcs11/m.so"].mode = 0100755;
+        tree.remove("/usr/lib");
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("Could not inspect /usr/lib"));
     }
 
     void failedCertificateLeavesTheSignatureUnsaved() {
