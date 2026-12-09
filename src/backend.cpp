@@ -12,6 +12,9 @@
 
 #include <cstdio>
 #include <ctime>
+#include <dirent.h>
+#include <fcntl.h>
+#include <optional>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,43 +46,69 @@ bool samePath(const QString &a, const QString &b) {
 // A process that dies mid-save leaves its ".signed-XXXXXX" directory, with an
 // unsigned copy in it, next to the target. Clear out the old ones: only
 // directories of that exact name, owned by this user, untouched for an hour,
-// holding nothing but regular files. Nothing is followed; anything else stays.
+// holding nothing but regular files. Everything goes through directory file
+// descriptors opened with O_NOFOLLOW, so a path swapped for a symlink after
+// the checks can't redirect a deletion; anything else stays.
 void removeStaleTransactions(const QString &directory) {
     constexpr time_t MaximumAge = 60 * 60;
     static const QRegularExpression pattern(QStringLiteral("^\\.signed-[A-Za-z0-9]{6}$"));
     const time_t cutoff = time(nullptr) - MaximumAge;
-    const QByteArray parent = QFile::encodeName(directory);
-
+    const uid_t user = geteuid();
     auto isOld = [&](const struct stat &info) { return info.st_mtime < cutoff; };
-    const QStringList names = QDir(directory).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-    for (const QString &name : names) {
-        if (!pattern.match(name).hasMatch())
-            continue;
-        const QByteArray path = parent + '/' + QFile::encodeName(name);
-        struct stat info;
-        if (lstat(path.constData(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() || !isOld(info))
-            continue;
+    auto entries = [](int fd) {
+        QList<QByteArray> names;
+        const int copy = dup(fd);
+        if (copy < 0)
+            return std::optional<QList<QByteArray>>();
+        DIR *stream = fdopendir(copy);
+        if (!stream) {
+            close(copy);
+            return std::optional<QList<QByteArray>>();
+        }
+        while (const dirent *entry = readdir(stream)) {
+            const QByteArray name(entry->d_name);
+            if (name != "." && name != "..")
+                names.append(name);
+        }
+        closedir(stream);
+        return std::optional<QList<QByteArray>>(names);
+    };
 
-        QDir inside(QFile::decodeName(path));
-        const QStringList entries = inside.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-        bool removable = true;
-        QList<QByteArray> files;
-        for (const QString &entry : entries) {
-            const QByteArray file = path + '/' + QFile::encodeName(entry);
+    const int parent = open(QFile::encodeName(directory).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (parent < 0)
+        return;
+    const auto names = entries(parent);
+    for (const QByteArray &name : names.value_or(QList<QByteArray>())) {
+        if (!pattern.match(QFile::decodeName(name)).hasMatch())
+            continue;
+        struct stat info;
+        if (fstatat(parent, name.constData(), &info, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(info.st_mode) ||
+            info.st_uid != user || !isOld(info))
+            continue;
+        const int transaction = openat(parent, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (transaction < 0)
+            continue;
+        struct stat opened;
+        const auto files = entries(transaction);
+        bool removable = fstat(transaction, &opened) == 0 && opened.st_dev == info.st_dev &&
+                         opened.st_ino == info.st_ino && files.has_value();
+        for (const QByteArray &file : files.value_or(QList<QByteArray>())) {
             struct stat child;
-            if (lstat(file.constData(), &child) != 0 || !S_ISREG(child.st_mode) || child.st_uid != geteuid() ||
-                !isOld(child)) {
+            if (!removable || fstatat(transaction, file.constData(), &child, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(child.st_mode) || child.st_uid != user || !isOld(child)) {
                 removable = false;
                 break;
             }
-            files.append(file);
         }
-        if (!removable)
-            continue;
-        for (const QByteArray &file : files)
-            unlink(file.constData());
-        rmdir(path.constData());
+        if (removable) {
+            for (const QByteArray &file : *files)
+                unlinkat(transaction, file.constData(), 0);
+        }
+        close(transaction);
+        if (removable)
+            unlinkat(parent, name.constData(), AT_REMOVEDIR);
     }
+    close(parent);
 }
 
 }
