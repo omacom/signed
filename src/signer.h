@@ -22,6 +22,12 @@ struct Certificate {
 QStringList tokenNames();
 QByteArray tokenIdentity(const QString &tokenName);
 
+// What the token reports about its user PIN, read without logging in. A
+// wrong PIN counts against the token's limit, so the dialogs warn before
+// asking and never ask a locked token.
+enum class PinState { Unknown, Ok, CountLow, FinalTry, Locked };
+PinState tokenPinState(const QString &tokenName);
+
 // The signing certificates of the app's database.
 QList<Certificate> certificates(const QString &tokenName = {}, const QString &pin = {},
                                const QByteArray &expectedIdentity = {});

@@ -344,12 +344,14 @@ Rectangle {
         objectName: "tokenUnlockDialog"
         property string tokenName: ""
         property string tokenIdentity: ""
+        property string pinState: "unknown"
         anchors.centerIn: parent
         width: Math.min(520, dialog.width - 48)
         modal: true
         title: qsTr("Unlock token")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: { tokenPin.clear(); tokenPin.forceActiveFocus(); }
+        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; tokenPin.clear(); tokenPin.forceActiveFocus(); }
         onRejected: tokenPin.clear()
         onAccepted: {
             const name = tokenDialog.tokenName;
@@ -366,7 +368,8 @@ Rectangle {
         }
         contentItem: ColumnLayout {
             Label { text: tokenDialog.tokenName; Layout.fillWidth: true; elide: Text.ElideRight }
-            TextField { id: tokenPin; objectName: "tokenUnlockPin"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
+            TokenPinWarning { pinState: tokenDialog.pinState }
+            TextField { id: tokenPin; objectName: "tokenUnlockPin"; visible: tokenDialog.pinState !== "locked"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("A wrong PIN may lock the token. No automatic retry is performed.") }
         }
     }

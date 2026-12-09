@@ -54,6 +54,22 @@ int main(int argc, char **argv) {
         : backend.tokenSigningCertificates(QStringLiteral("SignedTest"), QStringLiteral("123456"), identity);
     if (certificates.size() != 1 || !tokenLoggedOut())
         return 6;
+    // A correct login resets the failure counters; nothing reports a warning on a healthy token.
+    if (backend.tokenPinState(QStringLiteral("SignedTest")) != QLatin1String("ok"))
+        return 16;
+    if (mode == QLatin1String("warning")) {
+        // SoftHSM reports "count low" after a failed login and clears it on a good one; it
+        // never reaches final-try or locked, which only real tokens do.
+        if (!backend.tokenSigningCertificates(QStringLiteral("SignedTest"), QStringLiteral("000000"), identity).isEmpty() ||
+            backend.tokenPinState(QStringLiteral("SignedTest")) != QLatin1String("low"))
+            return 17;
+        if (backend.tokenSigningCertificates(QStringLiteral("SignedTest"), QStringLiteral("123456"), identity).size() != 1 ||
+            backend.tokenPinState(QStringLiteral("SignedTest")) != QLatin1String("ok"))
+            return 18;
+        if (backend.tokenPinState(QStringLiteral("NoSuchToken")) != QLatin1String("unknown"))
+            return 19;
+        return 0;
+    }
     const auto certificate = certificates.at(0).toMap();
     if (backend.placeSignedText(0, 100, 100, QStringLiteral("Approved test"),
                                 certificate.value("id").toString(), identity,

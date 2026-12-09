@@ -333,12 +333,14 @@ ApplicationWindow {
         objectName: "signedTextTokenDialog"
         property string tokenName: ""
         property string tokenIdentity: ""
+        property string pinState: "unknown"
         anchors.centerIn: parent
         width: Math.min(520, win.width - 48)
         modal: true
         title: qsTr("Unlock token")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: { signedTextTokenPin.clear(); signedTextTokenPin.forceActiveFocus(); }
+        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signedTextTokenPin.clear(); signedTextTokenPin.forceActiveFocus(); }
         onRejected: signedTextTokenPin.clear()
         onAccepted: {
             const name = signedTextTokenDialog.tokenName;
@@ -350,7 +352,8 @@ ApplicationWindow {
         }
         contentItem: ColumnLayout {
             Label { text: signedTextTokenDialog.tokenName; Layout.fillWidth: true; elide: Text.ElideRight }
-            TextField { id: signedTextTokenPin; objectName: "signedTextTokenPin"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
+            TokenPinWarning { pinState: signedTextTokenDialog.pinState }
+            TextField { id: signedTextTokenPin; objectName: "signedTextTokenPin"; visible: signedTextTokenDialog.pinState !== "locked"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
             Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("A wrong PIN may lock the token. No automatic retry is performed.") }
         }
     }
@@ -358,13 +361,15 @@ ApplicationWindow {
         id: signingTokenDialog
         objectName: "signingTokenDialog"
         property string tokenName: ""
+        property string pinState: "unknown"
         anchors.centerIn: parent
         width: Math.min(520, win.width - 48)
         modal: true
         title: qsTr("Token PIN")
         standardButtons: Dialog.Ok | Dialog.Cancel
         closePolicy: Popup.NoAutoClose
-        onOpened: { signingTokenPin.clear(); signingTokenPin.forceActiveFocus(); }
+        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signingTokenPin.clear(); signingTokenPin.forceActiveFocus(); }
         onAccepted: {
             backend.submitTokenPin(signingTokenPin.text);
             signingTokenPin.clear();
@@ -372,7 +377,8 @@ ApplicationWindow {
         onRejected: { signingTokenPin.clear(); backend.cancelTokenPin(); }
         contentItem: ColumnLayout {
             Label { text: signingTokenDialog.tokenName }
-            TextField { id: signingTokenPin; objectName: "signingTokenPin"; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password; Layout.fillWidth: true }
+            TokenPinWarning { pinState: signingTokenDialog.pinState }
+            TextField { id: signingTokenPin; objectName: "signingTokenPin"; visible: signingTokenDialog.pinState !== "locked"; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password; Layout.fillWidth: true }
             Label { text: qsTr("A wrong PIN may lock the token. No automatic retry is performed."); wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
     }

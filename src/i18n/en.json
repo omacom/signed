@@ -145,5 +145,9 @@
   "the signed file couldn't replace the original": "the signed file couldn't replace the original",
   "there are no certificates yet": "there are no certificates yet",
   "this poppler can't sign": "this poppler can't sign",
-  "unsaved": "unsaved"
+  "unsaved": "unsaved",
+  "FINAL TRY: one more wrong PIN will lock the token.": "FINAL TRY: one more wrong PIN will lock the token.",
+  "The token's PIN is locked. Unlock it with the token's own tool; Signed can't do it.": "The token's PIN is locked. Unlock it with the token's own tool; Signed can't do it.",
+  "The PIN was entered wrongly before. Only a few tries are left.": "The PIN was entered wrongly before. Only a few tries are left.",
+  "The token's PIN is locked. Unlock it with the token's own tool, then try again.": "The token's PIN is locked. Unlock it with the token's own tool, then try again."
 }

@@ -84,6 +84,8 @@ public:
     Q_INVOKABLE QVariantList signingCertificates();
     Q_INVOKABLE QStringList tokenNames() const;
     Q_INVOKABLE QString tokenIdentity(const QString &tokenName) const;
+    // "ok", "low" (few tries left), "final" (one try left), "locked" or "unknown".
+    Q_INVOKABLE QString tokenPinState(const QString &tokenName) const;
     Q_INVOKABLE QVariantList tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity);
     Q_INVOKABLE void submitTokenPin(const QString &pin);
     Q_INVOKABLE void cancelTokenPin();

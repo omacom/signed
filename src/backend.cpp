@@ -218,6 +218,10 @@ bool Backend::saveTo(const QString &target) {
                     failure = tr("Token certificate unavailable. Check the token and PIN before retrying.");
                     break;
                 }
+                if (Signer::tokenPinState(tokenName) == Signer::PinState::Locked) {
+                    failure = tr("The token's PIN is locked. Unlock it with the token's own tool, then try again.");
+                    break;
+                }
                 QEventLoop wait;
                 bool pinCancelled = true;
                 bool answered = false;
@@ -521,6 +525,17 @@ QString Backend::tokenIdentity(const QString &tokenName) const {
     return QString::fromLatin1(Signer::tokenIdentity(tokenName).toHex());
 }
 
+QString Backend::tokenPinState(const QString &tokenName) const {
+    switch (Signer::tokenPinState(tokenName)) {
+    case Signer::PinState::Ok: return QStringLiteral("ok");
+    case Signer::PinState::CountLow: return QStringLiteral("low");
+    case Signer::PinState::FinalTry: return QStringLiteral("final");
+    case Signer::PinState::Locked: return QStringLiteral("locked");
+    case Signer::PinState::Unknown: break;
+    }
+    return QStringLiteral("unknown");
+}
+
 QVariantList Backend::signingCertificates() {
     QVariantList available = tokenSigningCertificates({}, {}, {});
     const QVariantList cached = m_settings->value("tokenCertificates").toList();
@@ -563,6 +578,8 @@ QVariantList Backend::signingCertificates() {
 
 QVariantList Backend::tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity) {
     if (!tokenName.isEmpty() && (expectedIdentity.size() != 64 || tokenIdentity(tokenName) != expectedIdentity))
+        return {};
+    if (!tokenName.isEmpty() && Signer::tokenPinState(tokenName) == Signer::PinState::Locked)
         return {};
     const auto certificates = Signer::certificates(tokenName, pin, QByteArray::fromHex(expectedIdentity.toLatin1()));
     if (!tokenName.isEmpty() && tokenIdentity(tokenName) != expectedIdentity)

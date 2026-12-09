@@ -179,6 +179,20 @@ QByteArray tokenIdentity(const QString &tokenName) {
     return slotIdentity(findTokenSlot(tokenName).get());
 }
 
+PinState tokenPinState(const QString &tokenName) {
+    const Slot slot = findTokenSlot(tokenName);
+    CK_TOKEN_INFO info{};
+    if (!slot || !PK11_IsPresent(slot.get()) || PK11_GetTokenInfo(slot.get(), &info) != SECSuccess)
+        return PinState::Unknown;
+    if (info.flags & CKF_USER_PIN_LOCKED)
+        return PinState::Locked;
+    if (info.flags & CKF_USER_PIN_FINAL_TRY)
+        return PinState::FinalTry;
+    if (info.flags & CKF_USER_PIN_COUNT_LOW)
+        return PinState::CountLow;
+    return PinState::Ok;
+}
+
 namespace {
 
 QList<Certificate> listCertificates(const QString &tokenName) {

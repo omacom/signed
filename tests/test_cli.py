@@ -122,7 +122,7 @@ class CliTests(unittest.TestCase):
         # Isolated workaround for a documented NSS/SoftHSM shutdown crash; not applied to the app.
         self.env['LD_PRELOAD'] = str(module)
         original = self.pdf.read_bytes()
-        modes = ('good', 'cached', 'wrong', 'cancel', 'replace-cert', 'replace') if always_auth else ('repeat', 'cached', 'empty', 'wrong')
+        modes = ('good', 'cached', 'wrong', 'warning', 'cancel', 'replace-cert', 'replace') if always_auth else ('repeat', 'cached', 'empty', 'wrong', 'warning')
         for mode in modes:
             output = self.root / f'{mode}.pdf'
             if mode not in ('good', 'cached', 'repeat'):
