@@ -72,6 +72,12 @@ class CliTests(unittest.TestCase):
         self.signed('add-signature', name, 'photo.png')
 
     def test_softhsm_token_signing(self):
+        self.check_softhsm_token_signing(always_auth=True)
+
+    def test_softhsm_token_session_signing(self):
+        self.check_softhsm_token_signing(always_auth=False)
+
+    def check_softhsm_token_signing(self, always_auth):
         helper = os.environ.get('SIGNED_TOKEN_TESTS')
         module = next((path for path in (Path('/usr/lib/softhsm/libsofthsm2.so'),
                                           Path('/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so'),
@@ -109,21 +115,24 @@ class CliTests(unittest.TestCase):
         run('openssl', 'pkcs8', '-topk8', '-nocrypt', '-in', 'newkey.pem', '-outform', 'DER', '-out', 'newkey.der')
         run('openssl', 'x509', '-in', 'newcert.pem', '-outform', 'DER', '-out', 'newcert.der')
         prefix = ['pkcs11-tool', '--module', str(module), '--token-label', 'SignedTest', '--login', '--pin', '123456']
-        run(*prefix, '--write-object', 'key.der', '--type', 'privkey', '--id', '01', '--label', 'SignedTest', '--always-auth')
+        auth_policy = ('--always-auth',) if always_auth else ()
+        run(*prefix, '--write-object', 'key.der', '--type', 'privkey', '--id', '01', '--label', 'SignedTest', *auth_policy)
         run(*prefix, '--write-object', 'cert.der', '--type', 'cert', '--id', '01', '--label', 'SignedTest')
         self.signed('token-module', module)
         # Isolated workaround for a documented NSS/SoftHSM shutdown crash; not applied to the app.
         self.env['LD_PRELOAD'] = str(module)
         original = self.pdf.read_bytes()
-        for mode in ('good', 'cached', 'wrong', 'cancel', 'replace-cert', 'replace'):
+        modes = ('good', 'cached', 'wrong', 'cancel', 'replace-cert', 'replace') if always_auth else ('repeat', 'cached', 'empty', 'wrong')
+        for mode in modes:
             output = self.root / f'{mode}.pdf'
-            if mode not in ('good', 'cached'):
+            if mode not in ('good', 'cached', 'repeat'):
                 output.write_bytes(b'unchanged destination')
             run(helper, self.pdf, output, mode)
             self.assertEqual(self.pdf.read_bytes(), original)
-            if mode in ('good', 'cached'):
+            if mode in ('good', 'cached', 'repeat'):
                 validation = run('pdfsig', '-nocert', output).stdout
                 self.assertIn('Signature is Valid', validation)
+                self.assertIn('ETSI.CAdES.detached', validation)
                 self.assertIn('Total document signed', validation)
             else:
                 self.assertEqual(output.read_bytes(), b'unchanged destination')

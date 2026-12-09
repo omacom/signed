@@ -23,7 +23,8 @@ QStringList tokenNames();
 QByteArray tokenIdentity(const QString &tokenName);
 
 // The signing certificates of the app's database.
-QList<Certificate> certificates(const QString &tokenName = {}, const QString &pin = {});
+QList<Certificate> certificates(const QString &tokenName = {}, const QString &pin = {},
+                               const QByteArray &expectedIdentity = {});
 
 // Generates a self-signed certificate with an unprotected private key (so
 // signing never prompts) and registers it in the app database. An empty
@@ -46,11 +47,12 @@ struct Result {
     bool ok = false;
     bool cancelled = false;
     QString error;       // empty on success
+    QString commonName = {};
 };
 
 // Appends an invisible PKCS#7 signature to the PDF at path. Signs to a temp
 // sibling file, then renames over path.
 Result sign(const QString &path, const QString &certNickname, const QString &password = {},
-            const QString &expectedFingerprint = {});
+            const QString &expectedFingerprint = {}, const QByteArray &expectedTokenIdentity = {});
 
 }

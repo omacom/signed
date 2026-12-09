@@ -1,3 +1,5 @@
+#include <pk11pub.h>
+
 #include "backend.h"
 
 #include <QDir>
@@ -10,7 +12,24 @@
 #include <poppler-form.h>
 #include <poppler-qt6.h>
 
-#include <cstdio>
+#include <memory>
+
+namespace {
+
+bool tokenLoggedOut() {
+    const std::unique_ptr<PK11SlotList, decltype(&PK11_FreeSlotList)> tokenSlots(
+        PK11_GetAllTokens(CKM_INVALID_MECHANISM, PR_FALSE, PR_FALSE, nullptr), PK11_FreeSlotList);
+    if (!tokenSlots)
+        return false;
+    for (auto *entry = tokenSlots->head; entry; entry = entry->next) {
+        const char *name = PK11_GetTokenName(entry->slot);
+        if (name && QByteArrayView(name) == "SignedTest")
+            return !PK11_IsLoggedIn(entry->slot, nullptr);
+    }
+    return false;
+}
+
+}
 
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
@@ -33,7 +52,7 @@ int main(int argc, char **argv) {
     const auto certificates = mode == QLatin1String("cached")
         ? backend.signingCertificates()
         : backend.tokenSigningCertificates(QStringLiteral("SignedTest"), QStringLiteral("123456"), identity);
-    if (certificates.size() != 1)
+    if (certificates.size() != 1 || !tokenLoggedOut())
         return 6;
     const auto certificate = certificates.at(0).toMap();
     if (backend.placeSignedText(0, 100, 100, QStringLiteral("Approved test"),
@@ -78,12 +97,22 @@ int main(int argc, char **argv) {
                 return;
             }
         }
-        backend.submitTokenPin(mode == QLatin1String("wrong") ? QStringLiteral("000000") : QStringLiteral("123456"));
+        if (mode == QLatin1String("empty"))
+            backend.submitTokenPin({});
+        else
+            backend.submitTokenPin(mode == QLatin1String("wrong") ? QStringLiteral("000000") : QStringLiteral("123456"));
     });
-    const bool saved = backend.saveTo(output);
-    if (prompts != 1 || replacementFailed)
+    bool saved = backend.saveTo(output);
+    if (prompts != 1 || replacementFailed || (mode != QLatin1String("replace") && !tokenLoggedOut()))
         return 8;
-    if (mode == QLatin1String("good") || mode == QLatin1String("cached")) {
+    if (mode == QLatin1String("repeat")) {
+        if (!saved)
+            return 9;
+        saved = backend.saveTo(output);
+        if (prompts != 2 || !tokenLoggedOut())
+            return 8;
+    }
+    if (mode == QLatin1String("good") || mode == QLatin1String("cached") || mode == QLatin1String("repeat")) {
         auto document = Poppler::Document::load(output);
         if (!saved || !document)
             return 9;
@@ -102,7 +131,8 @@ int main(int argc, char **argv) {
         return 11;
     if (mode == QLatin1String("cancel") && !backend.notice().contains(QStringLiteral("cancelled")))
         return 12;
-    if (mode == QLatin1String("wrong") && !backend.notice().contains(QStringLiteral("Signing failed")))
+    if ((mode == QLatin1String("wrong") || mode == QLatin1String("empty")) &&
+        !backend.notice().contains(QStringLiteral("Signing failed")))
         return 13;
     if (mode == QLatin1String("replace") && !backend.notice().contains(QStringLiteral("identity changed")))
         return 14;

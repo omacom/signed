@@ -242,20 +242,9 @@ bool Backend::saveTo(const QString &target) {
                     failure = tr("Token identity changed or is unavailable. Select the certificate again.");
                     break;
                 }
-                const auto tokenCertificates = Signer::certificates(tokenName, pin);
-                const auto match = std::find_if(tokenCertificates.cbegin(), tokenCertificates.cend(), [&](const auto &cert) {
-                    return cert.nickname == id && QString::fromLatin1(cert.fingerprint.toHex()) == binding.fingerprint;
-                });
-                if (match == tokenCertificates.cend() || tokenIdentity(tokenName) != binding.identity) {
-                    pin.fill(QChar());
-                    pin.clear();
-                    failure = tr("Token certificate unavailable. Check the token and PIN before retrying.");
-                    break;
-                }
-                if (!match->commonName.isEmpty())
-                    description = match->commonName;
             }
-            const Signer::Result outcome = Signer::sign(output, id, pin, binding.fingerprint);
+            const Signer::Result outcome = Signer::sign(output, id, pin, binding.fingerprint,
+                                                       QByteArray::fromHex(binding.identity.toLatin1()));
             pin.fill(QChar());
             pin.clear();
             if (!outcome.ok) {
@@ -267,7 +256,7 @@ bool Backend::saveTo(const QString &target) {
                 failure = tr("Token identity changed or is unavailable. Select the certificate again.");
                 break;
             }
-            signedWith.append(description);
+            signedWith.append(outcome.commonName.isEmpty() ? description : outcome.commonName);
         }
     }
 
@@ -575,22 +564,17 @@ QVariantList Backend::signingCertificates() {
 QVariantList Backend::tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity) {
     if (!tokenName.isEmpty() && (expectedIdentity.size() != 64 || tokenIdentity(tokenName) != expectedIdentity))
         return {};
-    const auto certificates = Signer::certificates(tokenName, pin);
+    const auto certificates = Signer::certificates(tokenName, pin, QByteArray::fromHex(expectedIdentity.toLatin1()));
     if (!tokenName.isEmpty() && tokenIdentity(tokenName) != expectedIdentity)
         return {};
     QVariantList out;
     for (const Signer::Certificate &cert : certificates) {
-        QString identity;
-        if (!tokenName.isEmpty() && cert.nickname.startsWith(tokenName + QLatin1Char(':')))
-            identity = expectedIdentity;
-        else if (tokenName.isEmpty() && cert.nickname.contains(QLatin1Char(':')))
-            identity = tokenIdentity(cert.nickname.section(QLatin1Char(':'), 0, 0));
         out.append(QVariantMap{
             {"id", cert.nickname},
             {"name", cert.commonName},
             {"organization", cert.organization},
             {"fingerprint", QString::fromLatin1(cert.fingerprint.toHex())},
-            {"tokenIdentity", identity},
+            {"tokenIdentity", expectedIdentity},
         });
     }
     if (!tokenName.isEmpty()) {
