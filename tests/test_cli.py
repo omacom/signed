@@ -193,6 +193,16 @@ class CliTests(unittest.TestCase):
         self.assertIn(result['items'][2]['text'], lines)
         self.assertEqual(len(self.json('pages', self.pdf)['pages']), 2)
 
+        # Replacing through a symlink updates the real PDF and preserves the symlink and permissions.
+        link = self.root / 'alias.pdf'
+        link.symlink_to(self.pdf)
+        self.signed('sign', self.pdf, link, '--item', '{"text": "ViaLink", "page": 1, "x": 80, "y": 140}', '--force')
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.pdf.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.root.iterdir() if p.name.startswith('.')], [])
+        lines = {line['text']: line for line in self.json('text', self.pdf, '--page', '1')['lines']}
+        self.assertIn('ViaLink', lines)
+
     def test_sign_reports_every_problem(self):
         self.add_signature()
         errors = self.signed('sign', self.pdf, 'out.pdf',

@@ -929,48 +929,84 @@ private slots:
         QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
     }
 
-    void replacingOriginalViaSymlinkReloadsOnlyWhenSourceChanges() {
+    void replacingOriginalViaSymlinkPreservesLinkAndReloads() {
         QTemporaryDir dir;
-        const QString source = dir.filePath("lease.pdf");
-        const QString alias = dir.filePath("alias.pdf");
+        const QString realDir = dir.filePath("real");
+        const QString linkDir = dir.filePath("links");
+        QVERIFY(QDir().mkpath(realDir));
+        QVERIFY(QDir().mkpath(linkDir));
+        const QString source = QDir(realDir).filePath("lease.pdf");
+        const QString alias = QDir(linkDir).filePath("alias.pdf");
         writeBasePdf(source, 1);
+        const QFileDevice::Permissions privateMode = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        QVERIFY(QFile::setPermissions(source, privateMode));
+        const QFileDevice::Permissions expectedPermissions = QFile::permissions(source);
         QVERIFY(QFile::link(source, alias));
-        const QByteArray originalBytes = [&] {
-            QFile f(source);
-            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
-        }();
 
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
         SignatureLibrary library(dir.filePath("signatures"));
         Backend backend(nullptr, nullptr, &library, &settings);
 
-        // Saving over a symlink replaces the symlink with the signed PDF,
-        // leaving the opened target untouched and placed items editable.
+        auto hasText = [](const QString &path, const QString &needle) {
+            std::unique_ptr<Poppler::Document> doc = Poppler::Document::load(path);
+            if (!doc || doc->numPages() < 1)
+                return false;
+            for (const auto &box : doc->page(0)->textList())
+                if (box->text() == needle)
+                    return true;
+            return false;
+        };
+
+        // Saving to a symlink pointing at the open PDF replaces the real target,
+        // preserves the symlink and its target's permissions, and reloads.
         QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
         const int gen1 = backend.generation();
         backend.placeText(0, 100, 100, QStringLiteral("ViaAlias"));
         QVERIFY(backend.saveTo(alias));
         QVERIFY(!backend.dirty());
-        QCOMPARE(backend.items()->count(), 1);
-        QCOMPARE(backend.generation(), gen1);
-        QVERIFY(!QFileInfo(alias).isSymLink());
-        QFile originalFile(source);
-        QVERIFY(originalFile.open(QIODevice::ReadOnly));
-        QCOMPARE(originalFile.readAll(), originalBytes);
-        originalFile.close();
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), gen1 + 1);
+        QVERIFY(QFileInfo(alias).isSymLink());
+        QCOMPARE(QFileInfo(alias).canonicalFilePath(), QFileInfo(source).canonicalFilePath());
+        QCOMPARE(QFile::permissions(source), expectedPermissions);
+        QVERIFY(hasText(source, QStringLiteral("ViaAlias")));
+        QCOMPARE(QDir(realDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+        QCOMPARE(QDir(linkDir).entryList(QDir::Files | QDir::Hidden | QDir::System), QStringList({"alias.pdf"}));
 
-        // Opening through a symlink and saving to its target replaces the
-        // target, so the open document reloads cleanly.
-        QVERIFY(QFile::remove(alias));
-        QVERIFY(QFile::link(source, alias));
+        // Opening through a symlink and saving to the symlink itself keeps the
+        // symlink intact, updates the real target, and reloads cleanly.
         QVERIFY(backend.openUrl(QUrl::fromLocalFile(alias)));
         const int gen2 = backend.generation();
-        backend.placeText(0, 100, 120, QStringLiteral("ThroughLink"));
-        QVERIFY(backend.saveTo(source));
+        backend.placeText(0, 100, 140, QStringLiteral("SelfAlias"));
+        QVERIFY(backend.saveTo(alias));
         QVERIFY(!backend.dirty());
         QCOMPARE(backend.items()->count(), 0);
         QCOMPARE(backend.generation(), gen2 + 1);
         QVERIFY(QFileInfo(alias).isSymLink());
+        QCOMPARE(QFile::permissions(source), expectedPermissions);
+        QVERIFY(hasText(source, QStringLiteral("SelfAlias")));
+
+        // Opening through a symlink and saving to its target also reloads cleanly.
+        const int gen3 = backend.generation();
+        backend.placeText(0, 100, 180, QStringLiteral("ThroughTarget"));
+        QVERIFY(backend.saveTo(source));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), gen3 + 1);
+        QVERIFY(QFileInfo(alias).isSymLink());
+        QVERIFY(hasText(source, QStringLiteral("ThroughTarget")));
+
+        // A dangling symlink is replaced safely as a new file without affecting source.
+        const QString dangling = QDir(linkDir).filePath("dangling.pdf");
+        QVERIFY(QFile::link(QDir(realDir).filePath("missing.pdf"), dangling));
+        const int gen4 = backend.generation();
+        backend.placeText(0, 100, 220, QStringLiteral("DanglingCopy"));
+        QVERIFY(backend.saveTo(dangling));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 1);
+        QCOMPARE(backend.generation(), gen4);
+        QVERIFY(hasText(dangling, QStringLiteral("DanglingCopy")));
+        QVERIFY(!hasText(source, QStringLiteral("DanglingCopy")));
     }
 
     void failedInPlaceSavePreservesOriginalAndLeavesNoTempFiles() {
@@ -1331,6 +1367,58 @@ private slots:
         const auto signatures = document->signatures();
         QCOMPARE(int(signatures.size()), 1);
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    void failedDigitalSealInPlaceLeavesOriginalAndItemsIntact() {
+        QTemporaryDir dir;
+        const QString pdfDir = dir.filePath("docs");
+        QVERIFY(QDir().mkpath(pdfDir));
+        const QString source = QDir(pdfDir).filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        const QByteArray original = [&] {
+            QFile f(source);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QCOMPARE(library.add("David", ring(Qt::red, 30)), QString());
+        QCOMPARE(library.add("Valid", ring(Qt::blue, 30)), QString());
+        settings.setValue("signatureKey/David", QStringLiteral("no-such-cert"));
+        settings.setValue("signatureKey/Valid", Signer::certificates().at(0).nickname);
+
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const int initialGeneration = backend.generation();
+        QVERIFY(backend.placeSignature("David", 0, 300, 400) >= 0);
+
+        // Single missing certificate: must fail without touching the original or clearing items.
+        QVERIFY(!backend.saveTo(source));
+        QVERIFY(backend.dirty());
+        QCOMPARE(backend.items()->count(), 1);
+        QCOMPARE(backend.generation(), initialGeneration);
+        QVERIFY(backend.notice().startsWith(QStringLiteral("Couldn't save:")));
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+        {
+            QFile f(source);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), original);
+        }
+
+        // Partial multi-certificate failure (one valid cert + one missing cert)
+        // must also leave the original completely untouched and items intact.
+        QVERIFY(backend.placeSignature("Valid", 0, 150, 200) >= 0);
+        QVERIFY(!backend.saveTo(source));
+        QVERIFY(backend.dirty());
+        QCOMPARE(backend.items()->count(), 2);
+        QCOMPARE(backend.generation(), initialGeneration);
+        QVERIFY(backend.notice().startsWith(QStringLiteral("Couldn't save:")));
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+        {
+            QFile f(source);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), original);
+        }
     }
 };
 

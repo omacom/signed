@@ -5,11 +5,13 @@
 #include <QFileInfo>
 #include <QLocale>
 #include <QSet>
+#include <QTemporaryFile>
 
 #include <sys/stat.h>
 
 #include <poppler-qt6.h>
 
+#include "atomicfile.h"
 #include "filepicker.h"
 #include "pageprovider.h"
 #include "signer.h"
@@ -160,14 +162,15 @@ bool Backend::saveTo(const QString &target) {
     if (!hasDocument() || target.isEmpty())
         return false;
 
-    const bool sameBefore = samePath(target, m_path);
     const FileId sourceBefore = fileId(m_path);
+    const FileId targetBefore = fileId(target);
+    const bool sameBefore = samePath(target, m_path) || (targetBefore.valid && targetBefore == sourceBefore);
     const QList<Item> items = m_items.items();
 
     // The cryptographic layer is opt-in: only a signature someone gave a
-    // certificate signs the copy, one pass per distinct certificate. A
-    // failure never loses the save. Collect the bound keys before a possible
-    // in-place reload clears m_items and m_signatureNames.
+    // certificate signs the copy, one pass per distinct certificate. Collect
+    // the bound keys before a possible in-place reload clears m_items and
+    // m_signatureNames.
     QSet<QString> boundKeys;
     for (const Item &item : items) {
         if (item.kind != Item::Signature)
@@ -177,14 +180,28 @@ bool Backend::saveTo(const QString &target) {
             boundKeys.insert(key);
     }
 
-    const Stamper::Result result = Stamper::stamp(m_path, target, m_items.stamps());
+    // When replacing the original in place with a digital seal, stage both
+    // stamping and every seal pass onto a sibling temp file first so a failed
+    // or cancelled seal never overwrites the original or clears placed items.
+    const bool stageInPlace = sameBefore && !boundKeys.isEmpty();
+    const QString destination = AtomicFile::resolveTarget(target);
+    QTemporaryFile staged;
+    QString writeTarget = target;
+    if (stageInPlace) {
+        staged.setFileTemplate(AtomicFile::siblingTempPattern(destination));
+        if (!staged.open()) {
+            setNotice(tr("Couldn't save: %1").arg(tr("Can't write to %1.").arg(QFileInfo(destination).absolutePath())));
+            return false;
+        }
+        writeTarget = staged.fileName();
+        staged.close();
+    }
+
+    const Stamper::Result result = Stamper::stamp(m_path, writeTarget, m_items.stamps());
     if (!result.error.isEmpty()) {
         setNotice(tr("Couldn't save: %1").arg(result.error));
         return false;
     }
-
-    const FileId sourceAfter = fileId(m_path);
-    const bool replacedSource = sameBefore && (!sourceBefore.valid || !sourceAfter.valid || sourceAfter != sourceBefore);
 
     const QList<Signer::Certificate> available = boundKeys.isEmpty() ? QList<Signer::Certificate>() : Signer::certificates();
     QString failure;
@@ -201,7 +218,7 @@ bool Backend::saveTo(const QString &target) {
                 description = cert.commonName.isEmpty() ? cert.nickname : cert.commonName;
                 break;
             }
-            const Signer::Result outcome = Signer::sign(target, id);
+            const Signer::Result outcome = Signer::sign(writeTarget, id);
             if (!outcome.ok) {
                 failure = outcome.error;
                 cancelled = outcome.cancelled;
@@ -211,9 +228,30 @@ bool Backend::saveTo(const QString &target) {
         }
     }
 
+    if (stageInPlace) {
+        if (cancelled || !failure.isEmpty()) {
+            setNotice(tr("Couldn't save: %1").arg(failure));
+            return false;
+        }
+        if (!AtomicFile::replace(writeTarget, destination)) {
+            staged.setAutoRemove(false);
+            setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+            return false;
+        }
+        staged.setAutoRemove(false);
+    }
+
+    const FileId sourceAfter = fileId(m_path);
+    const bool replacedSource = sameBefore && (!sourceBefore.valid || !sourceAfter.valid || sourceAfter != sourceBefore);
+
     if (replacedSource) {
         // The placed items are now baked into the open file on disk: clear
         // them and reload the rendered pages so they aren't drawn or stamped twice.
+        const QList<QSizeF> sizes = Stamper::pageSizes(m_path);
+        if (!sizes.isEmpty()) {
+            m_pageSizes = sizes;
+            m_items.setPageSizes(sizes);
+        }
         m_savedItems.clear();
         m_signatureNames.clear();
         m_items.clear();
