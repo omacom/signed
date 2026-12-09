@@ -1369,6 +1369,98 @@ private slots:
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
     }
 
+    void resavingSealedPdfInPlaceAndElsewherePreservesSeal() {
+        QTemporaryDir dir;
+        const QString pdfDir = dir.filePath("docs");
+        QVERIFY(QDir().mkpath(pdfDir));
+        const QString source = QDir(pdfDir).filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        const QFileDevice::Permissions privateMode = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        QVERIFY(QFile::setPermissions(source, privateMode));
+        const QFileDevice::Permissions expectedPermissions = QFile::permissions(source);
+
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QCOMPARE(library.add("David", ring(Qt::red, 30)), QString());
+        settings.setValue("signatureKey/David", Signer::certificates().at(0).nickname);
+
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("David", 0, 300, 400) >= 0);
+
+        // First in-place save stamps and digitally seals the file, clearing placed items.
+        QVERIFY(backend.saveTo(source));
+        QCOMPARE(backend.items()->count(), 0);
+        QVERIFY(!backend.dirty());
+
+        auto readBytes = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const QByteArray sealedBytes = readBytes(source);
+        QVERIFY(!sealedBytes.isEmpty());
+
+        auto verifyValidSeal = [](const QString &path) {
+            std::unique_ptr<Poppler::Document> doc = Poppler::Document::load(path);
+            QVERIFY(doc);
+            const auto sigs = doc->signatures();
+            QCOMPARE(int(sigs.size()), 1);
+            QCOMPARE(sigs.at(0)->signatureType(), Poppler::FormFieldSignature::AdbePkcs7detached);
+            QCOMPARE(signatureStatus(*sigs.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+        };
+        verifyValidSeal(source);
+
+        QSignalSpy savedSpy(&backend, &Backend::saved);
+        QSignalSpy generationSpy(&backend, &Backend::generationChanged);
+        const int generationAfterFirstSave = backend.generation();
+
+        // Saving in place a second time with no new items must not rewrite the
+        // PDF through qpdf, preserving both the exact bytes and the PKCS#7 seal.
+        QVERIFY(backend.saveTo(source));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(savedSpy.count(), 1);
+        QCOMPARE(generationSpy.count(), 0);
+        QCOMPARE(backend.generation(), generationAfterFirstSave);
+        QCOMPARE(backend.notice(), QStringLiteral("Saved lease.pdf"));
+        QCOMPARE(QFile::permissions(source), expectedPermissions);
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+        QCOMPARE(readBytes(source), sealedBytes);
+        verifyValidSeal(source);
+
+        // Saving the unchanged sealed document to a new path must copy bytes
+        // verbatim so the copy's PKCS#7 seal also verifies valid.
+        const QString copyPath = QDir(pdfDir).filePath("lease-copy.pdf");
+        QVERIFY(backend.saveTo(copyPath));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(savedSpy.count(), 2);
+        QCOMPARE(generationSpy.count(), 0);
+        QCOMPARE(backend.notice(), QStringLiteral("Saved lease-copy.pdf"));
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease-copy.pdf", "lease.pdf"}));
+        QCOMPARE(readBytes(copyPath), sealedBytes);
+        verifyValidSeal(copyPath);
+
+        // Opening an already-sealed PDF and saving unchanged to another path
+        // also preserves the exact bytes and valid seal.
+        Backend reopened(nullptr, nullptr, &library, &settings);
+        QVERIFY(reopened.openUrl(QUrl::fromLocalFile(copyPath)));
+        const QString secondCopy = QDir(pdfDir).filePath("lease-copy-2.pdf");
+        QVERIFY(reopened.saveTo(secondCopy));
+        QCOMPARE(readBytes(secondCopy), sealedBytes);
+        verifyValidSeal(secondCopy);
+
+        // If the open source file vanishes before an unchanged save, both
+        // in-place and copy saves fail cleanly without creating stray files.
+        QVERIFY(QFile::remove(source));
+        QVERIFY(!backend.saveTo(source));
+        QVERIFY(backend.notice().startsWith(QStringLiteral("Couldn't save:")));
+        QCOMPARE(savedSpy.count(), 2);
+        const QString missingCopy = QDir(pdfDir).filePath("after-delete.pdf");
+        QVERIFY(!backend.saveTo(missingCopy));
+        QVERIFY(backend.notice().startsWith(QStringLiteral("Couldn't save:")));
+        QVERIFY(!QFileInfo::exists(missingCopy));
+        QCOMPARE(savedSpy.count(), 2);
+    }
+
     void failedDigitalSealInPlaceLeavesOriginalAndItemsIntact() {
         QTemporaryDir dir;
         const QString pdfDir = dir.filePath("docs");

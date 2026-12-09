@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLocale>
 #include <QSet>
@@ -41,6 +42,24 @@ FileId fileId(const QString &path) {
     if (::stat(QFile::encodeName(path).constData(), &st) != 0)
         return {};
     return {st.st_dev, st.st_ino, true};
+}
+
+bool copyFileContents(QFile &in, QFile &out) {
+    char buffer[65536];
+    while (true) {
+        const qint64 n = in.read(buffer, sizeof(buffer));
+        if (n < 0)
+            return false;
+        if (n == 0)
+            return in.error() == QFileDevice::NoError;
+        qint64 written = 0;
+        while (written < n) {
+            const qint64 w = out.write(buffer + written, n - written);
+            if (w <= 0)
+                return false;
+            written += w;
+        }
+    }
 }
 
 }
@@ -166,6 +185,48 @@ bool Backend::saveTo(const QString &target) {
     const FileId targetBefore = fileId(target);
     const bool sameBefore = samePath(target, m_path) || (targetBefore.valid && targetBefore == sourceBefore);
     const QList<Item> items = m_items.items();
+    const QList<Stamp> stamps = m_items.stamps();
+    const QString destination = AtomicFile::resolveTarget(target);
+
+    if (stamps.isEmpty()) {
+        // Nothing new to stamp: avoid rewriting the PDF through qpdf, which
+        // would invalidate any existing digital seal on the source file.
+        if (!QFileInfo(m_path).isFile()) {
+            setNotice(tr("Couldn't save: %1").arg(tr("Can't find %1.").arg(QFileInfo(m_path).fileName())));
+            return false;
+        }
+        if (!sameBefore) {
+            QFile in(m_path);
+            if (!in.open(QIODevice::ReadOnly)) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Can't read %1: %2").arg(QFileInfo(m_path).fileName(), in.errorString())));
+                return false;
+            }
+            QTemporaryFile copy(AtomicFile::siblingTempPattern(destination));
+            if (!copy.open()) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Can't write to %1.").arg(QFileInfo(destination).absolutePath())));
+                return false;
+            }
+            const QString copyPath = copy.fileName();
+            const bool copied = copyFileContents(in, copy) && copy.flush();
+            copy.close();
+            if (!copied || copy.error() != QFileDevice::NoError) {
+                setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+                return false;
+            }
+            if (!AtomicFile::replace(copyPath, destination)) {
+                copy.setAutoRemove(false);
+                setNotice(tr("Couldn't save: %1").arg(tr("Could not save %1.").arg(QFileInfo(destination).fileName())));
+                return false;
+            }
+            copy.setAutoRemove(false);
+        }
+
+        m_savedItems = items;
+        emit dirtyChanged();
+        emit saved();
+        setNotice(tr("Saved %1").arg(QFileInfo(target).fileName()));
+        return true;
+    }
 
     // The cryptographic layer is opt-in: only a signature someone gave a
     // certificate signs the copy, one pass per distinct certificate. Collect
@@ -184,7 +245,6 @@ bool Backend::saveTo(const QString &target) {
     // stamping and every seal pass onto a sibling temp file first so a failed
     // or cancelled seal never overwrites the original or clears placed items.
     const bool stageInPlace = sameBefore && !boundKeys.isEmpty();
-    const QString destination = AtomicFile::resolveTarget(target);
     QTemporaryFile staged;
     QString writeTarget = target;
     if (stageInPlace) {
@@ -197,7 +257,7 @@ bool Backend::saveTo(const QString &target) {
         staged.close();
     }
 
-    const Stamper::Result result = Stamper::stamp(m_path, writeTarget, m_items.stamps());
+    const Stamper::Result result = Stamper::stamp(m_path, writeTarget, stamps);
     if (!result.error.isEmpty()) {
         setNotice(tr("Couldn't save: %1").arg(result.error));
         return false;
