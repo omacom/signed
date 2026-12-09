@@ -347,9 +347,13 @@ ApplicationWindow {
             const name = signedTextTokenDialog.tokenName;
             const found = backend.tokenSigningCertificates(name, signedTextTokenPin.text, signedTextTokenDialog.tokenIdentity).filter(c => c.id.startsWith(name + ":"));
             signedTextTokenPin.clear();
-            signedTextDialog.certificates = found;
+            // A failed unlock finds nothing: the listed certificates and the choice stay.
+            signedTextDialog.certificates = backend.mergeCertificates(signedTextDialog.certificates, found);
             signedTextDialog.tokenError = found.length ? "" : qsTr("No certificate found. Check the token name and PIN before trying again.");
-            signedTextCertificate.currentIndex = found.length === 1 ? 1 : 0;
+            if (found.length === 1)
+                signedTextCertificate.currentIndex = 1 + signedTextDialog.certificates.findIndex(c => c.id === found[0].id);
+            else if (found.length > 1)
+                signedTextCertificate.currentIndex = 0;
         }
         contentItem: ColumnLayout {
             Label { text: signedTextTokenDialog.tokenName; Layout.fillWidth: true; elide: Text.ElideRight }

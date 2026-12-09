@@ -358,7 +358,8 @@ Rectangle {
             const name = tokenDialog.tokenName;
             const found = backend.tokenSigningCertificates(name, tokenPin.text, tokenDialog.tokenIdentity).filter(cert => cert.id.startsWith(name + ":"));
             tokenPin.clear();
-            dialog.certs = found;
+            // A failed unlock finds nothing: the listed certificates stay.
+            dialog.certs = backend.mergeCertificates(dialog.certs, found);
             if (found.length > 0) {
                 dialog.certChosen = found.length === 1;
                 dialog.selectCert(found.length === 1 ? found[0].id : "");

@@ -1124,6 +1124,21 @@ private slots:
         QCOMPARE(after, 0);
     }
 
+    // A failed token unlock finds nothing and must not empty the list.
+    void mergingCertificatesKeepsTheListed() {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        const auto cert = [](const QString &id, const QString &fingerprint) {
+            return QVariant(QVariantMap{{"id", id}, {"fingerprint", fingerprint}});
+        };
+        const QVariantList listed{cert("soft", "aa"), cert("Tok:one", "bb")};
+        QCOMPARE(backend.mergeCertificates(listed, {}), listed);
+        const QVariantList merged = backend.mergeCertificates(listed, {cert("Tok:one", "cc"), cert("Tok:two", "dd")});
+        QCOMPARE(merged, (QVariantList{cert("soft", "aa"), cert("Tok:one", "cc"), cert("Tok:two", "dd")}));
+    }
+
     void failedCertificateLeavesTheSignatureUnsaved() {
         QTemporaryDir dir;
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);

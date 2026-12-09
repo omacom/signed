@@ -89,6 +89,10 @@ public:
     Q_INVOKABLE QString tokenIdentity(const QString &tokenName) const;
     // "ok", "low" (few tries left), "final" (one try left), "locked" or "unknown".
     Q_INVOKABLE QString tokenPinState(const QString &tokenName) const;
+    // The certificates already listed plus newly found ones. A found one
+    // replaces a listed one with the same id; nothing listed is dropped, so a
+    // failed token unlock never empties the list.
+    Q_INVOKABLE QVariantList mergeCertificates(const QVariantList &existing, const QVariantList &found) const;
     Q_INVOKABLE QVariantList tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity);
     // Called by every dialog that takes a PIN or password, for as long as it
     // is on screen: the process is non-dumpable meanwhile, so the typed secret

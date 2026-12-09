@@ -662,6 +662,24 @@ QVariantList Backend::signingCertificates() {
     return available;
 }
 
+QVariantList Backend::mergeCertificates(const QVariantList &existing, const QVariantList &found) const {
+    QVariantList merged = existing;
+    for (const QVariant &entry : found) {
+        const QString id = entry.toMap().value("id").toString();
+        bool replaced = false;
+        for (QVariant &current : merged) {
+            if (current.toMap().value("id").toString() == id) {
+                current = entry;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            merged.append(entry);
+    }
+    return merged;
+}
+
 QVariantList Backend::tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity) {
     if (!tokenName.isEmpty() && (expectedIdentity.size() != 64 || tokenIdentity(tokenName) != expectedIdentity))
         return {};
