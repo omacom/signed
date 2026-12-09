@@ -22,6 +22,7 @@
 
 #include "backend.h"
 #include "items.h"
+#include "pageprovider.h"
 #include "signatures.h"
 #include "signer.h"
 #include "stamper.h"
@@ -856,28 +857,168 @@ private slots:
 
     // --- saving ---
 
-    void savingRefusesTheOriginal() {
+    void savingCanReplaceOriginalInPlace() {
+        QTemporaryDir dir;
+        const QString pdfDir = dir.filePath("docs");
+        QVERIFY(QDir().mkpath(pdfDir));
+        const QString source = QDir(pdfDir).filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        const QFileDevice::Permissions privateMode = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        QVERIFY(QFile::setPermissions(source, privateMode));
+        const QFileDevice::Permissions expectedPermissions = QFile::permissions(source);
+
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QCOMPARE(library.add("Red", ring(Qt::red, 30)), QString());
+        QCOMPARE(library.add("Blue", ring(Qt::blue, 30)), QString());
+
+        PageProvider pages;
+        Backend backend(nullptr, &pages, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const int initialGeneration = backend.generation();
+        QSignalSpy generationSpy(&backend, &Backend::generationChanged);
+        QSignalSpy documentSpy(&backend, &Backend::documentChanged);
+
+        QVERIFY(backend.placeSignature("Red", 0, 120, 140) >= 0);
+        QVERIFY(backend.placeText(0, 100, 300, QStringLiteral("Approved")) >= 0);
+        QVERIFY(backend.dirty());
+
+        QVERIFY(backend.saveTo(source));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), initialGeneration + 1);
+        QCOMPARE(generationSpy.count(), 1);
+        QCOMPARE(documentSpy.count(), 0);
+        QCOMPARE(backend.notice(), QStringLiteral("Saved lease.pdf"));
+        QCOMPARE(QFile::permissions(source), expectedPermissions);
+
+        // No stale temp files left behind beside the replaced PDF.
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+
+        // The replaced PDF is valid, contains both the signature image and selectable text.
+        std::unique_ptr<Poppler::Document> document = Poppler::Document::load(source);
+        QVERIFY(document);
+        QCOMPARE(document->numPages(), 1);
+        bool foundText = false;
+        for (const auto &box : document->page(0)->textList())
+            if (box->text() == QStringLiteral("Approved"))
+                foundText = true;
+        QVERIFY(foundText);
+        const QRect firstRed = bounds(render(source, 0), isRed);
+        QVERIFY(!firstRed.isEmpty());
+
+        // PageProvider renders the reloaded signed PDF at the new generation.
+        QQuickImageResponse *response = pages.requestImageResponse(
+            QStringLiteral("%1/0/612").arg(backend.generation()), {});
+        QSignalSpy finished(response, &QQuickImageResponse::finished);
+        QVERIFY(finished.count() > 0 || finished.wait(5000));
+        std::unique_ptr<QQuickTextureFactory> factory(response->textureFactory());
+        QVERIFY(factory);
+        QVERIFY(!bounds(factory->image(), isRed).isEmpty());
+        delete response;
+
+        // Placing another item and replacing again keeps the earlier signature
+        // and adds the new one without double-stamping.
+        QVERIFY(backend.placeSignature("Blue", 0, 300, 300) >= 0);
+        QVERIFY(backend.saveTo(source));
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), initialGeneration + 2);
+        const QImage secondRender = render(source, 0);
+        QVERIFY(near(bounds(secondRender, isRed), firstRed));
+        QVERIFY(!bounds(secondRender, isBlue).isEmpty());
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+    }
+
+    void replacingOriginalViaSymlinkReloadsOnlyWhenSourceChanges() {
         QTemporaryDir dir;
         const QString source = dir.filePath("lease.pdf");
+        const QString alias = dir.filePath("alias.pdf");
         writeBasePdf(source, 1);
-        QFile::link(source, dir.filePath("alias.pdf"));
-        const QByteArray original = [&] { QFile f(source); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); }();
+        QVERIFY(QFile::link(source, alias));
+        const QByteArray originalBytes = [&] {
+            QFile f(source);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
 
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
         SignatureLibrary library(dir.filePath("signatures"));
         Backend backend(nullptr, nullptr, &library, &settings);
+
+        // Saving over a symlink replaces the symlink with the signed PDF,
+        // leaving the opened target untouched and placed items editable.
         QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
-        backend.placeText(0, 100, 100, "Signed");
-
-        QVERIFY(!backend.saveTo(source));
-        QVERIFY(!backend.saveTo(dir.filePath("alias.pdf")));
-        QVERIFY(backend.dirty());
-        QFile f(source);
-        QVERIFY(f.open(QIODevice::ReadOnly));
-        QCOMPARE(f.readAll(), original);
-
-        QVERIFY(backend.saveTo(dir.filePath("lease-signed.pdf")));
+        const int gen1 = backend.generation();
+        backend.placeText(0, 100, 100, QStringLiteral("ViaAlias"));
+        QVERIFY(backend.saveTo(alias));
         QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 1);
+        QCOMPARE(backend.generation(), gen1);
+        QVERIFY(!QFileInfo(alias).isSymLink());
+        QFile originalFile(source);
+        QVERIFY(originalFile.open(QIODevice::ReadOnly));
+        QCOMPARE(originalFile.readAll(), originalBytes);
+        originalFile.close();
+
+        // Opening through a symlink and saving to its target replaces the
+        // target, so the open document reloads cleanly.
+        QVERIFY(QFile::remove(alias));
+        QVERIFY(QFile::link(source, alias));
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(alias)));
+        const int gen2 = backend.generation();
+        backend.placeText(0, 100, 120, QStringLiteral("ThroughLink"));
+        QVERIFY(backend.saveTo(source));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), gen2 + 1);
+        QVERIFY(QFileInfo(alias).isSymLink());
+    }
+
+    void failedInPlaceSavePreservesOriginalAndLeavesNoTempFiles() {
+        QTemporaryDir dir;
+        const QString pdfDir = dir.filePath("docs");
+        QVERIFY(QDir().mkpath(pdfDir));
+        const QString source = QDir(pdfDir).filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        const QByteArray original = [&] {
+            QFile f(source);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+
+        // Corrupt source stamped onto itself must not overwrite or leave temp files.
+        const QString broken = dir.filePath("broken.pdf");
+        writeFile(broken, "not a pdf");
+        const Stamper::Result brokenResult = Stamper::stamp(broken, broken, {});
+        QVERIFY(!brokenResult.error.isEmpty());
+        QFile brokenFile(broken);
+        QVERIFY(brokenFile.open(QIODevice::ReadOnly));
+        QCOMPARE(brokenFile.readAll(), QByteArray("not a pdf"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden), QStringList({"broken.pdf"}));
+
+        // Unwritable directory must preserve the original and keep placed items dirty.
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const int generationBefore = backend.generation();
+        backend.placeText(0, 100, 100, QStringLiteral("Keep me"));
+
+        const auto writable = QFile::permissions(pdfDir);
+        QVERIFY(QFile::setPermissions(pdfDir, QFile::ReadOwner | QFile::ExeOwner));
+        if (QFileInfo(pdfDir).isWritable()) {
+            QFile::setPermissions(pdfDir, writable);
+            QSKIP("Root can write to a read-only directory.");
+        }
+        QVERIFY(!backend.saveTo(source));
+        QFile::setPermissions(pdfDir, writable);
+
+        QVERIFY(backend.dirty());
+        QCOMPARE(backend.items()->count(), 1);
+        QCOMPARE(backend.generation(), generationBefore);
+        QVERIFY(!backend.notice().isEmpty());
+        QFile intact(source);
+        QVERIFY(intact.open(QIODevice::ReadOnly));
+        QCOMPARE(intact.readAll(), original);
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
     }
 
     void undoingBackToTheSavedCopyIsClean() {
@@ -1153,6 +1294,42 @@ private slots:
         QVERIFY(document);
         const auto signatures = document->signatures();
         QCOMPARE(signatures.size(), 1);
+        QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    void replacingOriginalInPlaceWithDigitalSeal() {
+        QTemporaryDir dir;
+        const QString pdfDir = dir.filePath("docs");
+        QVERIFY(QDir().mkpath(pdfDir));
+        const QString source = QDir(pdfDir).filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        const QFileDevice::Permissions privateMode = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+        QVERIFY(QFile::setPermissions(source, privateMode));
+        const QFileDevice::Permissions expectedPermissions = QFile::permissions(source);
+
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QCOMPARE(library.add("David", ring(Qt::red, 30)), QString());
+        settings.setValue("signatureKey/David", Signer::certificates().at(0).nickname);
+
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const int initialGeneration = backend.generation();
+        QVERIFY(backend.placeSignature("David", 0, 300, 400) >= 0);
+
+        QVERIFY(backend.saveTo(source));
+        QVERIFY(!backend.dirty());
+        QCOMPARE(backend.items()->count(), 0);
+        QCOMPARE(backend.generation(), initialGeneration + 1);
+        QVERIFY(backend.notice().contains(QStringLiteral("Saved lease.pdf, signed with #1 Morgan, Ærø")));
+        QCOMPARE(QFile::permissions(source), expectedPermissions);
+        QCOMPARE(QDir(pdfDir).entryList(QDir::Files | QDir::Hidden), QStringList({"lease.pdf"}));
+
+        QVERIFY(!bounds(render(source, 0), isRed).isEmpty());
+        std::unique_ptr<Poppler::Document> document = Poppler::Document::load(source);
+        QVERIFY(document);
+        const auto signatures = document->signatures();
+        QCOMPARE(int(signatures.size()), 1);
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
     }
 };

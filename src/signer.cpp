@@ -11,7 +11,10 @@
 #include <QTemporaryFile>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <poppler-form.h>
 #include <poppler-qt6.h>
@@ -22,6 +25,30 @@ namespace {
 
 QString tr(const char *text) {
     return QCoreApplication::translate("Signer", text);
+}
+
+bool syncFile(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    int fd = ::open(encoded.constData(), O_RDWR);
+    if (fd < 0)
+        fd = ::open(encoded.constData(), O_RDONLY);
+    if (fd < 0)
+        return false;
+    int rc;
+    do {
+        rc = ::fsync(fd);
+    } while (rc != 0 && errno == EINTR);
+    const int err = errno;
+    ::close(fd);
+    return rc == 0 || err == EINVAL || err == EROFS;
+}
+
+void syncDirectory(const QString &path) {
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY);
+    if (fd < 0)
+        return;
+    while (::fsync(fd) != 0 && errno == EINTR) {}
+    ::close(fd);
 }
 
 // The app-owned NSS database, next to the signatures directory.
@@ -245,6 +272,16 @@ Result sign(const QString &path, const QString &certNickname) {
         }
     }
 
+    // Release poppler's handles to the original and temp files before syncing
+    // and renaming into place.
+    converter.reset();
+    document.reset();
+
+    if (!syncFile(tempName)) {
+        QFile::remove(tempName);
+        return {false, false, tr("the file couldn't be written")};
+    }
+
     // The temp file was created private; the signed copy keeps the
     // permissions the unsigned one had.
     QFile::setPermissions(tempName, QFile::permissions(path));
@@ -255,6 +292,7 @@ Result sign(const QString &path, const QString &certNickname) {
         QFile::remove(tempName);
         return {false, false, tr("the signed file couldn't replace the original")};
     }
+    syncDirectory(QFileInfo(path).absolutePath());
     return {true, false, {}};
 }
 

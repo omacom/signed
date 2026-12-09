@@ -15,7 +15,7 @@ Built with **Qt Quick (QML)** and the Material style, **poppler** to show pages,
 - **Double-click** text to edit it again.
 - **Save signed copy…** (*Ctrl+S*) writes a new PDF beside the original, named `<name>-signed.pdf` by default.
 
-The original PDF is never changed, and Signed won't save over it. The signed copy keeps the original pages exactly as they were — text stays selectable, nothing is re-rendered — with your signatures and text laid on top. Placed items stay editable until you close the PDF, so you can fix something and save again.
+By default the original PDF stays untouched, or you can choose its name to replace it in place. The signed copy keeps the original pages exactly as they were — text stays selectable, nothing is re-rendered — with your signatures and text laid on top. Placed items stay editable until you close the PDF (or replace the original in place), so you can fix something and save again.
 
 ## Signatures
 
@@ -48,7 +48,7 @@ signed render lease.pdf --page 4 --grid -o p4.png  # look at a page, with a 50-p
 signed sign lease.pdf lease-signed.pdf --items items.json
 ```
 
-`sign` places each item described in `items.json`: a signature by name, text, or today's date, on a page, at a position in points from the top-left corner. For example, `{"signature": "Alex Morgan", "page": 4, "x": 76, "bottom": 198, "width": 150}`. It checks every item before writing anything, reports all the problems at once, and never writes over the original. `signed help items` prints the whole format. Add `--json` to any command for structured output. Commands exit 0 on success and 1 on failure, with errors on stderr.
+`sign` places each item described in `items.json`: a signature by name, text, or today's date, on a page, at a position in points from the top-left corner. For example, `{"signature": "Alex Morgan", "page": 4, "x": 76, "bottom": 198, "width": 150}`. It checks every item before writing anything, reports all the problems at once, and won't overwrite an existing file without `--force`. `signed help items` prints the whole format. Add `--json` to any command for structured output. Commands exit 0 on success and 1 on failure, with errors on stderr.
 
 `signed` alone lists the commands, and `signed open [pdf]` starts the app. `signed help <command>` lists a command's options.
 

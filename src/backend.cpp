@@ -6,6 +6,7 @@
 #include <QLocale>
 #include <QSet>
 
+#include <sys/stat.h>
 
 #include <poppler-qt6.h>
 
@@ -24,6 +25,20 @@ bool samePath(const QString &a, const QString &b) {
     if (left.exists() && right.exists())
         return left.canonicalFilePath() == right.canonicalFilePath();
     return left.absoluteFilePath() == right.absoluteFilePath();
+}
+
+struct FileId {
+    dev_t dev = 0;
+    ino_t ino = 0;
+    bool valid = false;
+    bool operator==(const FileId &other) const = default;
+};
+
+FileId fileId(const QString &path) {
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+        return {};
+    return {st.st_dev, st.st_ino, true};
 }
 
 }
@@ -123,10 +138,12 @@ bool Backend::openUrl(const QUrl &url) {
     if (m_pages)
         m_pages->setDocument(m_path, m_generation);
     m_items.clear();
+    m_signatureNames.clear();
     m_items.setPageSizes(sizes);
     m_savedItems.clear();
     m_settings->setValue("folder", QFileInfo(m_path).absolutePath());
     setNotice({});
+    emit generationChanged();
     emit documentChanged();
     emit dirtyChanged();
     return true;
@@ -142,32 +159,33 @@ void Backend::save() {
 bool Backend::saveTo(const QString &target) {
     if (!hasDocument() || target.isEmpty())
         return false;
-    if (samePath(target, m_path)) {
-        setNotice(tr("Save the signed copy under a new name — the original stays as it is."));
-        return false;
-    }
 
+    const bool sameBefore = samePath(target, m_path);
+    const FileId sourceBefore = fileId(m_path);
     const QList<Item> items = m_items.items();
-    const Stamper::Result result = Stamper::stamp(m_path, target, m_items.stamps());
-    if (!result.error.isEmpty()) {
-        setNotice(tr("Couldn't save: %1").arg(result.error));
-        return false;
-    }
-    m_savedItems = items;
-    emit dirtyChanged();
-    emit saved();
 
     // The cryptographic layer is opt-in: only a signature someone gave a
     // certificate signs the copy, one pass per distinct certificate. A
-    // failure never loses the save.
+    // failure never loses the save. Collect the bound keys before a possible
+    // in-place reload clears m_items and m_signatureNames.
     QSet<QString> boundKeys;
-    for (const Item &item : m_items.items()) {
+    for (const Item &item : items) {
         if (item.kind != Item::Signature)
             continue;
         const QString key = m_settings->value(QStringLiteral("signatureKey/") + m_signatureNames.value(item.imageId)).toString();
         if (!key.isEmpty())
             boundKeys.insert(key);
     }
+
+    const Stamper::Result result = Stamper::stamp(m_path, target, m_items.stamps());
+    if (!result.error.isEmpty()) {
+        setNotice(tr("Couldn't save: %1").arg(result.error));
+        return false;
+    }
+
+    const FileId sourceAfter = fileId(m_path);
+    const bool replacedSource = sameBefore && (!sourceBefore.valid || !sourceAfter.valid || sourceAfter != sourceBefore);
+
     const QList<Signer::Certificate> available = boundKeys.isEmpty() ? QList<Signer::Certificate>() : Signer::certificates();
     QString failure;
     bool cancelled = false;
@@ -192,6 +210,23 @@ bool Backend::saveTo(const QString &target) {
             signedWith.append(description);
         }
     }
+
+    if (replacedSource) {
+        // The placed items are now baked into the open file on disk: clear
+        // them and reload the rendered pages so they aren't drawn or stamped twice.
+        m_savedItems.clear();
+        m_signatureNames.clear();
+        m_items.clear();
+        ++m_generation;
+        if (m_pages)
+            m_pages->setDocument(m_path, m_generation);
+        emit generationChanged();
+        emit dirtyChanged();
+    } else {
+        m_savedItems = items;
+        emit dirtyChanged();
+    }
+    emit saved();
 
     // A failure outranks a partial success: a copy missing one of its
     // certificates must say so.

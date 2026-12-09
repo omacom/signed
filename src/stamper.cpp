@@ -15,9 +15,12 @@
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "textlayout.h"
 
@@ -25,6 +28,30 @@ namespace {
 
 QString tr(const char *text) {
     return QCoreApplication::translate("Stamper", text);
+}
+
+bool syncFile(const QString &path) {
+    const QByteArray encoded = QFile::encodeName(path);
+    int fd = ::open(encoded.constData(), O_RDWR);
+    if (fd < 0)
+        fd = ::open(encoded.constData(), O_RDONLY);
+    if (fd < 0)
+        return false;
+    int rc;
+    do {
+        rc = ::fsync(fd);
+    } while (rc != 0 && errno == EINTR);
+    const int err = errno;
+    ::close(fd);
+    return rc == 0 || err == EINVAL || err == EROFS;
+}
+
+void syncDirectory(const QString &path) {
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY);
+    if (fd < 0)
+        return;
+    while (::fsync(fd) != 0 && errno == EINTR) {}
+    ::close(fd);
 }
 
 // Where a page's visible area sits in its own user space, and how it's turned
@@ -180,13 +207,20 @@ QList<QSizeF> pageSizes(const QString &source, QString *error) {
 Result stamp(const QString &source, const QString &target, const QList<Stamp> &stamps) {
     Result result;
     const QFileInfo targetInfo(target);
+    const bool targetExisted = targetInfo.exists();
+    const QFileDevice::Permissions existingPermissions =
+        targetExisted ? QFile::permissions(target) : QFileDevice::Permissions();
     QTemporaryDir work;
     if (!work.isValid())
         return {tr("Could not create a temporary directory."), {}};
 
     // The finished file is written beside the target and renamed over it, so a
-    // failure never leaves a half-written or clobbered file behind.
-    QTemporaryFile output(targetInfo.absoluteDir().filePath(QStringLiteral(".%1.XXXXXX").arg(targetInfo.fileName())));
+    // failure never leaves a half-written or clobbered file behind (including
+    // when source and target are the same file).
+    const QString tempPattern = targetInfo.fileName().size() <= 200
+        ? QStringLiteral(".%1.XXXXXX").arg(targetInfo.fileName())
+        : QStringLiteral(".signed-XXXXXX.pdf");
+    QTemporaryFile output(targetInfo.absoluteDir().filePath(tempPattern));
     if (!output.open())
         return {tr("Can't write to %1.").arg(targetInfo.absolutePath()), {}};
     output.close();
@@ -249,13 +283,26 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         return {describe(e), {}};
     }
 
+    if (!syncFile(output.fileName())) {
+        QFile::remove(output.fileName());
+        return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
+    }
+
+    // Preserve permissions when replacing an existing file; for a new file,
+    // widen from QTemporaryFile's private mode before exposing it at target.
+    const QFileDevice::Permissions targetPermissions =
+        (targetExisted && existingPermissions != QFileDevice::Permissions())
+            ? existingPermissions
+            : (QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+               QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    QFile::setPermissions(output.fileName(), targetPermissions);
+
     if (std::rename(QFile::encodeName(output.fileName()).constData(), QFile::encodeName(target).constData()) != 0) {
         QFile::remove(output.fileName());
         return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
     }
     output.setAutoRemove(false);
-    QFile(target).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    syncDirectory(targetInfo.absolutePath());
     return result;
 }
 
