@@ -20,6 +20,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 #include <poppler-form.h>
 #include <poppler-qt6.h>
@@ -116,6 +119,38 @@ QByteArray slotIdentity(PK11SlotInfo *slot) {
     hash.addData(serial);
     return hash.result();
 }
+
+// Keeps PINs and passwords out of reach while they are in use: the process is
+// not dumpable, so other processes of the user can't read its memory through
+// /proc or ptrace. Only for the operation itself, because a non-dumpable
+// process also hides /proc/<pid>/root, which the desktop portal's file
+// chooser needs. Core dumps stay off for the whole process (RLIMIT_CORE, set
+// in main). Nested guards leave the state to the outermost one.
+class ProtectedMemory {
+public:
+    ProtectedMemory() {
+#ifdef __linux__
+        m_restore = prctl(PR_GET_DUMPABLE) == 1 && prctl(PR_SET_DUMPABLE, 0) == 0;
+        m_ok = prctl(PR_GET_DUMPABLE) == 0;
+#else
+        m_ok = true;
+#endif
+    }
+    ~ProtectedMemory() {
+#ifdef __linux__
+        if (m_restore)
+            prctl(PR_SET_DUMPABLE, 1);
+#endif
+    }
+    ProtectedMemory(const ProtectedMemory &) = delete;
+    ProtectedMemory &operator=(const ProtectedMemory &) = delete;
+
+    bool ok() const { return m_ok; }
+
+private:
+    bool m_restore = false;
+    bool m_ok = false;
+};
 
 class TokenSession {
 public:
@@ -221,6 +256,9 @@ QList<Certificate> certificates(const QString &tokenName, const QString &pin, co
         return {};
     if (tokenName.isEmpty())
         return listCertificates({});
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return {};
     TokenSession session(tokenName);
     if (expectedIdentity.isEmpty() || session.identity() != expectedIdentity || !session.authenticate(pin))
         return {};
@@ -292,6 +330,9 @@ QString importCertificate(const QString &path, const QString &password,
                           bool *needsPassword, QString *nickname) {
     if (const QString failure = ensureBackend(true); !failure.isEmpty())
         return failure;
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return tr("Could not protect the password in memory.");
 
     const QList<Certificate> before = certificates();
 
@@ -339,6 +380,9 @@ QString importCertificate(const QString &path, const QString &password,
 
 Result sign(const QString &path, const QString &certNickname, const QString &password,
             const QString &expectedFingerprint, const QByteArray &expectedTokenIdentity) {
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return {false, false, tr("Could not protect the password in memory.")};
     const int separator = certNickname.indexOf(QLatin1Char(':'));
     const bool token = separator > 0;
 #ifndef SIGNED_POPPLER_HAS_PADES

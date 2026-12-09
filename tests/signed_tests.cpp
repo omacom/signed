@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QPdfWriter>
 #include <QTemporaryDir>
+#include <sys/prctl.h>
 #include <utime.h>
 #include <QtTest>
 
@@ -1025,6 +1026,28 @@ private slots:
         QCOMPARE(signatures.size(), 1);
         QCOMPARE(signatures.at(0)->signatureType(), Poppler::FormFieldSignature::AdbePkcs7detached);
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    // Non-dumpable only while a secret is in use: a non-dumpable process hides
+    // /proc/<pid>/root, and the desktop portal's file chooser refuses it.
+    void signingProtectsMemoryOnlyWhileInUse() {
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QTemporaryDir dir;
+        const QString source = dir.filePath("dumpable.pdf");
+        writeBasePdf(source, 1);
+        const auto certs = Signer::certificates();
+        QVERIFY(!certs.isEmpty());
+        QVERIFY(Signer::sign(source, certs.first().nickname).ok);
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+
+        // An outer guard's state is left alone.
+        QCOMPARE(prctl(PR_SET_DUMPABLE, 0), 0);
+        writeBasePdf(source, 1);
+        const bool signedAgain = Signer::sign(source, certs.first().nickname).ok;
+        const int after = prctl(PR_GET_DUMPABLE);
+        prctl(PR_SET_DUMPABLE, 1);
+        QVERIFY(signedAgain);
+        QCOMPARE(after, 0);
     }
 
     void failedCertificateLeavesTheSignatureUnsaved() {

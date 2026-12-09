@@ -150,5 +150,6 @@
   "FINAL TRY: one more wrong PIN will lock the token.": "ULTIMA ÎNCERCARE: încă un PIN greșit va bloca tokenul.",
   "The token's PIN is locked. Unlock it with the token's own tool; Signed can't do it.": "PIN-ul tokenului este blocat. Deblochează-l cu instrumentul tokenului; Signed nu poate face asta.",
   "The PIN was entered wrongly before. Only a few tries are left.": "PIN-ul a fost introdus greșit înainte. Au mai rămas doar câteva încercări.",
-  "The token's PIN is locked. Unlock it with the token's own tool, then try again.": "PIN-ul tokenului este blocat. Deblochează-l cu instrumentul tokenului, apoi încearcă din nou."
+  "The token's PIN is locked. Unlock it with the token's own tool, then try again.": "PIN-ul tokenului este blocat. Deblochează-l cu instrumentul tokenului, apoi încearcă din nou.",
+  "Could not protect the password in memory.": "Parola nu a putut fi protejată în memorie."
 }

@@ -11,9 +11,7 @@
 #include <QDir>
 #include <QUrl>
 #include <cstdio>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
+#include <sys/resource.h>
 
 #include "backend.h"
 #include "cli.h"
@@ -38,12 +36,14 @@ int main(int argc, char *argv[]) {
     }
 
     QGuiApplication app(argc, argv);
-#ifdef __linux__
-    if (!command && prctl(PR_SET_DUMPABLE, 0) != 0) {
-        fputs("Signed: could not disable process memory dumps.\n", stderr);
+    // No core dumps, so a crash never writes a PIN or password to disk. The
+    // process is made non-dumpable only while one is in use (Signer), since
+    // that also hides /proc/<pid>/root from the desktop portal's file chooser.
+    const struct rlimit noCore = {0, 0};
+    if (setrlimit(RLIMIT_CORE, &noCore) != 0) {
+        fputs("Signed: could not disable core dumps.\n", stderr);
         return 1;
     }
-#endif
     app.setApplicationName("signed");
     app.setOrganizationName("signed");
     app.setApplicationVersion("0.3.2");
