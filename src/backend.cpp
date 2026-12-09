@@ -163,7 +163,7 @@ void Backend::clearNotice() {
 }
 
 void Backend::open() {
-    if (m_picker)
+    if (m_picker && !secretEntryActive())
         m_picker->openPdf(m_settings->value("folder").toString());
 }
 
@@ -218,7 +218,7 @@ bool Backend::openUrl(const QUrl &url) {
 }
 
 void Backend::save() {
-    if (!hasDocument() || !m_picker)
+    if (!hasDocument() || !m_picker || secretEntryActive())
         return;
     const QFileInfo source(m_path);
     m_picker->savePdf(QUrl::fromLocalFile(source.absoluteDir().filePath(source.completeBaseName() + "-signed.pdf")));
@@ -442,7 +442,7 @@ void Backend::rememberSize(int row) {
 }
 
 void Backend::chooseSignatureImage() {
-    if (m_picker)
+    if (m_picker && !secretEntryActive())
         m_picker->openImage(m_settings->value("imageFolder").toString());
 }
 
@@ -551,7 +551,7 @@ void Backend::removeSignature(const QString &name) {
 }
 
 void Backend::importCertificate() {
-    if (m_picker)
+    if (m_picker && !secretEntryActive())
         m_picker->openCertificate(m_settings->value("certFolder").toString());
 }
 
@@ -583,6 +583,16 @@ void Backend::import(const QString &path, const QString &password) {
             m_pendingImport = path;
         emit certificateImportFailed(error);
     }
+}
+
+void Backend::beginSecretEntry() {
+    if (m_secretEntries++ == 0)
+        m_secretGuard = std::make_unique<ProtectedMemory>();
+}
+
+void Backend::endSecretEntry() {
+    if (m_secretEntries > 0 && --m_secretEntries == 0)
+        m_secretGuard.reset();
 }
 
 void Backend::submitTokenPin(const QString &pin) {

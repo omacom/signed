@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <QHash>
 #include <QImage>
 #include <QList>
@@ -9,6 +11,7 @@
 #include <QUrl>
 
 #include "items.h"
+#include "protectedmemory.h"
 #include "signatures.h"
 #include "signer.h"
 
@@ -87,6 +90,14 @@ public:
     // "ok", "low" (few tries left), "final" (one try left), "locked" or "unknown".
     Q_INVOKABLE QString tokenPinState(const QString &tokenName) const;
     Q_INVOKABLE QVariantList tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity);
+    // Called by every dialog that takes a PIN or password, for as long as it
+    // is on screen: the process is non-dumpable meanwhile, so the typed secret
+    // is out of reach from the first keystroke, not only once Signer has it.
+    // Counted, so overlapping dialogs are fine. No file chooser opens while
+    // one is on screen (a non-dumpable process hides what the portal needs).
+    Q_INVOKABLE void beginSecretEntry();
+    Q_INVOKABLE void endSecretEntry();
+    Q_INVOKABLE bool secretEntryActive() const { return m_secretEntries > 0; }
     Q_INVOKABLE void submitTokenPin(const QString &pin);
     Q_INVOKABLE void cancelTokenPin();
     // The certificate bound to a saved signature, or "".
@@ -140,4 +151,6 @@ private:
     qreal m_previewThreshold = .25;
     int m_previewRevision = 0;
     QString m_pendingImport;
+    int m_secretEntries = 0;
+    std::unique_ptr<ProtectedMemory> m_secretGuard;
 };

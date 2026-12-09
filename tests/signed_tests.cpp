@@ -1085,6 +1085,45 @@ private slots:
         QVERIFY(moduleTrustProblem(module, lookup).startsWith("Could not inspect /usr/lib"));
     }
 
+    // The PIN dialogs hold the process non-dumpable from the first keystroke.
+    void secretEntryIsProtectedWhileDialogsAreOpen() {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QVERIFY(!backend.secretEntryActive());
+        backend.endSecretEntry();  // unbalanced: ignored
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        backend.beginSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        backend.beginSecretEntry();  // a second dialog overlaps the first
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        QVERIFY(backend.secretEntryActive());
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QVERIFY(!backend.secretEntryActive());
+
+        // Signing inside an open dialog leaves the dialog's state alone.
+        backend.beginSecretEntry();
+        {
+            ProtectedMemory inner;
+            QVERIFY(inner.ok());
+        }
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+
+        // Never restored when the process was already non-dumpable.
+        QCOMPARE(prctl(PR_SET_DUMPABLE, 0), 0);
+        backend.beginSecretEntry();
+        backend.endSecretEntry();
+        const int after = prctl(PR_GET_DUMPABLE);
+        prctl(PR_SET_DUMPABLE, 1);
+        QCOMPARE(after, 0);
+    }
+
     void failedCertificateLeavesTheSignatureUnsaved() {
         QTemporaryDir dir;
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);

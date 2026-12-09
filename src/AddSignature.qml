@@ -350,9 +350,10 @@ Rectangle {
         modal: true
         title: qsTr("Unlock token")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
         onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; tokenPin.clear(); tokenPin.forceActiveFocus(); }
         onRejected: tokenPin.clear()
+        onClosed: { tokenPin.clear(); backend.endSecretEntry(); }
         onAccepted: {
             const name = tokenDialog.tokenName;
             const found = backend.tokenSigningCertificates(name, tokenPin.text, tokenDialog.tokenIdentity).filter(cert => cert.id.startsWith(name + ":"));
@@ -385,6 +386,17 @@ Rectangle {
         MouseArea { anchors.fill: parent }
         Keys.onEscapePressed: cancel()
 
+        // Non-dumpable for as long as the password field is on screen, and
+        // the typed text never outlives it, whichever way it closes.
+        onVisibleChanged: {
+            if (visible) {
+                backend.beginSecretEntry();
+            } else {
+                passwordField.text = "";
+                backend.endSecretEntry();
+            }
+        }
+
         function open() {
             passwordField.text = "";
             error = "";
@@ -397,6 +409,7 @@ Rectangle {
         }
         function accept() {
             backend.importCertificatePassword(passwordField.text);
+            passwordField.text = "";
         }
 
         property string error: ""

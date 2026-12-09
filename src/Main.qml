@@ -34,7 +34,7 @@ ApplicationWindow {
 
     // Single-key shortcuts must never fire while typing into a field.
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
-    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened || signedTextDialog.opened || signedTextTokenSelect.opened || signedTextTokenDialog.opened || signingTokenDialog.opened
+    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened || signedTextDialog.opened || signedTextTokenSelect.opened || signedTextTokenDialog.visible || signingTokenDialog.visible
     readonly property bool canEdit: backend.hasDocument && !typing && !blocked
     // get() returns a copy, so this reads the revision to pick up every change to it.
     readonly property var selectedItem: {
@@ -339,9 +339,10 @@ ApplicationWindow {
         modal: true
         title: qsTr("Unlock token")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
         onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signedTextTokenPin.clear(); signedTextTokenPin.forceActiveFocus(); }
         onRejected: signedTextTokenPin.clear()
+        onClosed: { signedTextTokenPin.clear(); backend.endSecretEntry(); }
         onAccepted: {
             const name = signedTextTokenDialog.tokenName;
             const found = backend.tokenSigningCertificates(name, signedTextTokenPin.text, signedTextTokenDialog.tokenIdentity).filter(c => c.id.startsWith(name + ":"));
@@ -368,7 +369,8 @@ ApplicationWindow {
         title: qsTr("Token PIN")
         standardButtons: Dialog.Ok | Dialog.Cancel
         closePolicy: Popup.NoAutoClose
-        onAboutToShow: pinState = backend.tokenPinState(tokenName)
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
+        onClosed: { signingTokenPin.clear(); backend.endSecretEntry(); }
         onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signingTokenPin.clear(); signingTokenPin.forceActiveFocus(); }
         onAccepted: {
             backend.submitTokenPin(signingTokenPin.text);
