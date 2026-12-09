@@ -8,9 +8,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QSaveFile>
 #include <QSettings>
 #include <cstdio>
+#include <sys/stat.h>
 
 #include <poppler-qt6.h>
 
@@ -179,6 +182,8 @@ int removeSignature(const QStringList &arguments) {
     QSettings settings;
     settings.remove("signatureWidth/" + name);
     settings.remove("signatureKey/" + name);
+    settings.remove("signatureTokenIdentity/" + name);
+    settings.remove("signatureCertFingerprint/" + name);
     if (command.isJson())
         print({{"removed", name}});
     else
@@ -587,6 +592,50 @@ int skill(const QStringList &arguments) {
     return done();
 }
 
+int tokenModule(const QStringList &arguments) {
+    if (arguments.size() != 3 || arguments.at(2) == "--help") {
+        print(stderr, "Usage: signed token-module <absolute-library-path>\nClose all Signed windows first. Only use a trusted PKCS#11 library.");
+        return 1;
+    }
+    const QFileInfo library(arguments.at(2));
+    if (!library.isAbsolute() || !library.isFile() || !library.isReadable())
+        return fail("The module must be an absolute path to a readable file.");
+    // The library is loaded into every Signed process, so it must be one only
+    // root can change: judged on the resolved path, after any symlinks.
+    const QFileInfo resolved(library.canonicalFilePath());
+    if (!resolved.isFile())
+        return fail(resolved.filePath() + " must be a regular file owned by root.");
+    const QString problem = moduleTrustProblem(resolved.filePath(), [](const QString &path, unsigned *owner, unsigned *mode) {
+        struct stat st;
+        if (stat(QFile::encodeName(path).constData(), &st) != 0)
+            return false;
+        *owner = st.st_uid;
+        *mode = st.st_mode;
+        return true;
+    });
+    if (!problem.isEmpty())
+        return fail(problem);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/signed/certificates";
+    if (!QDir().mkpath(dir))
+        return fail("Could not create the certificate database directory.");
+    auto run = [](const QString &program, const QStringList &args) {
+        QProcess process;
+        process.start(program, args);
+        if (!process.waitForFinished(30000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            print(stderr, QString::fromLocal8Bit(process.readAllStandardError()).trimmed());
+            return false;
+        }
+        return true;
+    };
+    if (!QFileInfo::exists(dir + "/key4.db") &&
+        !run("certutil", {"-N", "-d", "sql:" + dir, "--empty-password"}))
+        return fail("Could not create the certificate database.");
+    if (!run("modutil", {"-dbdir", "sql:" + dir, "-add", "Signed PKCS11", "-libfile", library.canonicalFilePath(), "-force"}))
+        return fail("Could not register the module; it may already be registered.");
+    print(stdout, "Module registered. Start Signed to use it.");
+    return 0;
+}
+
 int help(const QStringList &arguments) {
     const QString topic = arguments.value(2);
     if (topic == "items") {
@@ -604,6 +653,33 @@ int help(const QStringList &arguments) {
 
 }
 
+QString moduleTrustProblem(const QString &resolvedFile, const FileLookup &lookup) {
+    const auto problem = [&](const QString &path, const QString &what) -> QString {
+        unsigned owner = 1, mode = 0;
+        if (!lookup(path, &owner, &mode))
+            return "Could not inspect " + path + ".";
+        if (owner != 0)
+            return path + " must be " + what + " owned by root.";
+        if (mode & (S_IWGRP | S_IWOTH))
+            return path + " must not be writable by its group or by others.";
+        return {};
+    };
+    if (const QString file = problem(resolvedFile, "a regular file"); !file.isEmpty())
+        return file;
+    // Every ancestor, from "/" down: whoever can write to any of them can
+    // replace the directory below it, and with it the library.
+    QStringList directories;
+    for (QString path = QFileInfo(resolvedFile).absolutePath();; path = QFileInfo(path).absolutePath()) {
+        directories.prepend(path);
+        if (path == "/" || path.isEmpty())
+            break;
+    }
+    for (const QString &path : directories)
+        if (const QString bad = problem(path, "a directory"); !bad.isEmpty())
+            return bad;
+    return {};
+}
+
 QString cliSummary() {
     return "App:\n"
            "  open [pdf]                        Open Signed, on a PDF if one is named\n\n"
@@ -615,13 +691,14 @@ QString cliSummary() {
            "  text <pdf>                        Lines of text with their positions\n"
            "  render <pdf>                      Render pages to PNG, optionally with a grid\n"
            "  sign <pdf> <output>               Write a signed copy with items placed on it\n"
+           "  token-module <library>            Register a trusted PKCS#11 library (close Signed first)\n"
            "  help items                        How to describe what to place\n"
            "  skill [install]                   Print the skill for coding agents, or install it";
 }
 
 bool isCliCommand(const QString &word) {
     return QStringList{"signatures", "add-signature", "remove-signature", "pages", "text", "render", "sign",
-                       "skill", "help"}
+                       "token-module", "skill", "help"}
         .contains(word);
 }
 
@@ -634,6 +711,7 @@ int runCli(const QStringList &arguments) {
            : command == "text"             ? text(arguments)
            : command == "render"           ? render(arguments)
            : command == "sign"             ? sign(arguments)
+           : command == "token-module"     ? tokenModule(arguments)
            : command == "skill"            ? skill(arguments)
                                            : help(arguments);
 }

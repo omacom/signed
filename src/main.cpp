@@ -2,6 +2,8 @@
 
 #include <QGuiApplication>
 #include <QIcon>
+#include <QLockFile>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -9,6 +11,7 @@
 #include <QDir>
 #include <QUrl>
 #include <cstdio>
+#include <sys/resource.h>
 
 #include "backend.h"
 #include "cli.h"
@@ -33,6 +36,14 @@ int main(int argc, char *argv[]) {
     }
 
     QGuiApplication app(argc, argv);
+    // No core dumps, so a crash never writes a PIN or password to disk. The
+    // process is made non-dumpable only while one is in use (Signer), since
+    // that also hides /proc/<pid>/root from the desktop portal's file chooser.
+    const struct rlimit noCore = {0, 0};
+    if (setrlimit(RLIMIT_CORE, &noCore) != 0) {
+        fputs("Signed: could not disable core dumps.\n", stderr);
+        return 1;
+    }
     app.setApplicationName("signed");
     app.setOrganizationName("signed");
     app.setApplicationVersion("0.3.2");
@@ -43,6 +54,19 @@ int main(int argc, char *argv[]) {
     app.setWindowIcon(QIcon::fromTheme("signed"));
 
     QStringList args = app.arguments();
+    std::unique_ptr<QLockFile> tokenConfigLock;
+    if (!command || first == "token-module") {
+        const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        if (runtime.isEmpty()) {
+            fputs("Signed: no secure runtime directory available.\n", stderr);
+            return 1;
+        }
+        tokenConfigLock = std::make_unique<QLockFile>(runtime + "/signed-token-config.lock");
+        if (!tokenConfigLock->tryLock(0)) {
+            fputs("Signed: close other Signed windows before starting or configuring a token.\n", stderr);
+            return 1;
+        }
+    }
     if (first == "--version" || first == "-v") {
         printf("signed %s\n", qPrintable(app.applicationVersion()));
         return 0;

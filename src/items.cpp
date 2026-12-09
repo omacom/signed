@@ -94,7 +94,8 @@ void ItemModel::changed(int row) {
     emit revisionChanged();
 }
 
-int ItemModel::addSignature(int page, const QImage &image, const QRectF &rect) {
+int ItemModel::addSignature(int page, const QImage &image, const QRectF &rect, const QString &certificateId,
+                            const QString &tokenIdentity, const QString &certificateFingerprint) {
     record();
     Item item;
     item.kind = Item::Signature;
@@ -103,6 +104,9 @@ int ItemModel::addSignature(int page, const QImage &image, const QRectF &rect) {
     item.y = rect.y();
     item.width = rect.width();
     item.height = rect.height();
+    item.certificateId = certificateId;
+    item.tokenIdentity = tokenIdentity;
+    item.certificateFingerprint = certificateFingerprint;
     item.imageId = m_nextImageId++;
     m_images.insert(item.imageId, image);
     clamp(item);
@@ -118,12 +122,20 @@ int ItemModel::addSignature(int page, const QImage &image, const QRectF &rect) {
 }
 
 int ItemModel::addText(int page, qreal x, qreal y, const QString &text, qreal fontSize) {
+    return addSignedText(page, x, y, text, fontSize, {});
+}
+
+int ItemModel::addSignedText(int page, qreal x, qreal y, const QString &text, qreal fontSize, const QString &certificateId,
+                             const QString &tokenIdentity, const QString &certificateFingerprint) {
     record();
     Item item;
     item.page = page;
     item.x = x;
     item.y = y;
     item.text = text;
+    item.certificateId = certificateId;
+    item.tokenIdentity = tokenIdentity;
+    item.certificateFingerprint = certificateFingerprint;
     item.fontSize = std::clamp(fontSize, MinimumFontSize, MaximumFontSize);
     clamp(item);
 

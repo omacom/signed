@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <QHash>
 #include <QImage>
 #include <QList>
@@ -9,6 +11,7 @@
 #include <QUrl>
 
 #include "items.h"
+#include "protectedmemory.h"
 #include "signatures.h"
 #include "signer.h"
 
@@ -64,6 +67,8 @@ public:
     // the left edge's midpoint); returns the new item's row.
     Q_INVOKABLE int placeSignature(const QString &name, int page, qreal centerX, qreal centerY);
     Q_INVOKABLE int placeText(int page, qreal x, qreal centerY, const QString &text, bool fromLeft = false);
+    Q_INVOKABLE int placeSignedText(int page, qreal x, qreal centerY, const QString &text, const QString &certificateId,
+                                    const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     Q_INVOKABLE QString today() const { return currentDate(); }
     static QString currentDate();
     Q_INVOKABLE void rememberSize(int row);
@@ -73,12 +78,32 @@ public:
     // Saving a signature can bind a certificate: an existing one by id, or
     // "new" for a fresh self-signed one (Common Name = name, Organization =
     // organization). No id means no certificate, and an unsigned copy.
-    Q_INVOKABLE QString saveSignature(const QString &name, const QString &organization = {}, const QString &certId = {});
+    Q_INVOKABLE QString saveSignature(const QString &name, const QString &organization = {}, const QString &certId = {},
+                                      const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     Q_INVOKABLE void removeSignature(const QString &name);
     Q_INVOKABLE void clearNotice();
 
     // The signing certificates of the app's NSS database: [{id, name, organization}].
-    Q_INVOKABLE QVariantList signingCertificates() const;
+    Q_INVOKABLE QVariantList signingCertificates();
+    Q_INVOKABLE QStringList tokenNames() const;
+    Q_INVOKABLE QString tokenIdentity(const QString &tokenName) const;
+    // "ok", "low" (few tries left), "final" (one try left), "locked" or "unknown".
+    Q_INVOKABLE QString tokenPinState(const QString &tokenName) const;
+    // The certificates already listed plus newly found ones. A found one
+    // replaces a listed one with the same id; nothing listed is dropped, so a
+    // failed token unlock never empties the list.
+    Q_INVOKABLE QVariantList mergeCertificates(const QVariantList &existing, const QVariantList &found) const;
+    Q_INVOKABLE QVariantList tokenSigningCertificates(const QString &tokenName, const QString &pin, const QString &expectedIdentity);
+    // Called by every dialog that takes a PIN or password, for as long as it
+    // is on screen: the process is non-dumpable meanwhile, so the typed secret
+    // is out of reach from the first keystroke, not only once Signer has it.
+    // Counted, so overlapping dialogs are fine. No file chooser opens while
+    // one is on screen (a non-dumpable process hides what the portal needs).
+    Q_INVOKABLE void beginSecretEntry();
+    Q_INVOKABLE void endSecretEntry();
+    Q_INVOKABLE bool secretEntryActive() const { return m_secretEntries > 0; }
+    Q_INVOKABLE void submitTokenPin(const QString &pin);
+    Q_INVOKABLE void cancelTokenPin();
     // The certificate bound to a saved signature, or "".
     Q_INVOKABLE QString signatureKey(const QString &name) const;
 
@@ -101,6 +126,8 @@ signals:
     void certificateImportNeedsPassword();
     void certificateImported(QString nickname);
     void certificateImportFailed(QString message);
+    void tokenPinRequested(QString tokenName);
+    void tokenPinResponse(QString pin, bool cancelled);
     void saved();
 
 private:
@@ -128,4 +155,6 @@ private:
     qreal m_previewThreshold = .25;
     int m_previewRevision = 0;
     QString m_pendingImport;
+    int m_secretEntries = 0;
+    std::unique_ptr<ProtectedMemory> m_secretGuard;
 };

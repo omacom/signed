@@ -34,7 +34,7 @@ ApplicationWindow {
 
     // Single-key shortcuts must never fire while typing into a field.
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
-    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened
+    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened || signedTextDialog.opened || signedTextTokenSelect.opened || signedTextTokenDialog.visible || signingTokenDialog.visible
     readonly property bool canEdit: backend.hasDocument && !typing && !blocked
     // get() returns a copy, so this reads the revision to pick up every change to it.
     readonly property var selectedItem: {
@@ -237,6 +237,7 @@ ApplicationWindow {
             pageList.positionViewAtBeginning();
         }
         function onSignatureImageReady() { addSignature.open(); }
+        function onTokenPinRequested(tokenName) { signingTokenDialog.tokenName = tokenName; signingTokenDialog.open(); }
         function onNoticeChanged() { if (backend.notice !== "") noticeTimer.restart(); }
     }
     Connections {
@@ -249,6 +250,142 @@ ApplicationWindow {
         }
         function onModelReset() {
             win.selected = -1;
+        }
+    }
+    Dialog {
+        id: signedTextDialog
+        objectName: "signedTextDialog"
+        anchors.centerIn: parent
+        width: Math.min(600, win.width - 48)
+        opacity: signedTextTokenSelect.opened || signedTextTokenDialog.opened ? 0 : 1
+        modal: true
+        title: qsTr("Sign with text")
+        property var certificates: []
+        property string tokenError: ""
+        onOpened: {
+            tokenError = "";
+            signedTextValue.clear();
+            certificates = backend.signingCertificates();
+            signedTextCertificate.currentIndex = 0;
+            signedTextValue.forceActiveFocus();
+        }
+        contentItem: ColumnLayout {
+            TextField { id: signedTextValue; objectName: "signedTextValue"; Layout.fillWidth: true; placeholderText: qsTr("Text to display on the document") }
+            ComboBox {
+                id: signedTextCertificate
+                objectName: "signedTextCertificate"
+                Layout.fillWidth: true
+                textRole: "label"
+                valueRole: "id"
+                model: [{id: "", label: qsTr("Select a certificate")}].concat(signedTextDialog.certificates.map(c => ({id: c.id, label: c.name + " · " + c.id})))
+            }
+            Button { text: qsTr("Unlock a token…"); onClicked: signedTextTokenSelect.open() }
+            Label { Layout.fillWidth: true; visible: signedTextDialog.tokenError !== ""; text: signedTextDialog.tokenError; wrapMode: Text.Wrap }
+        }
+        footer: DialogButtonBox {
+            Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button {
+                objectName: "placeSignedText"
+                text: qsTr("Place signed text")
+                enabled: signedTextValue.text.trim() !== "" && typeof signedTextCertificate.currentValue === "string" && signedTextCertificate.currentValue !== ""
+                onClicked: {
+                    const point = win.insertPoint();
+                    const cert = signedTextDialog.certificates[signedTextCertificate.currentIndex - 1];
+                    if (!cert || cert.id !== signedTextCertificate.currentValue) return;
+                    const row = backend.placeSignedText(win.currentPage, point.x, point.y, signedTextValue.text, cert.id, cert.tokenIdentity, cert.fingerprint);
+                    if (row >= 0) { win.select(row); signedTextDialog.close(); }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: signedTextTokenSelect
+        objectName: "signedTextTokenSelect"
+        anchors.centerIn: parent
+        width: Math.min(520, win.width - 48)
+        modal: true
+        title: qsTr("Select a token")
+        property string identityError: ""
+        standardButtons: Dialog.Cancel
+        onOpened: { identityError = ""; signedTextTokenNames.model = backend.tokenNames(); signedTextTokenNames.currentIndex = -1; }
+        contentItem: ColumnLayout {
+            ComboBox {
+                id: signedTextTokenNames
+                objectName: "signedTextTokenNames"
+                Layout.fillWidth: true
+                displayText: currentIndex < 0 ? qsTr("Select a token") : currentText
+                onActivated: {
+                    const identity = backend.tokenIdentity(currentText);
+                    if (identity === "") { signedTextTokenSelect.identityError = qsTr("Token identity unavailable. Refresh and try again."); return; }
+                    signedTextTokenDialog.tokenName = currentText;
+                    signedTextTokenDialog.tokenIdentity = identity;
+                    signedTextTokenSelect.close();
+                    signedTextTokenDialog.open();
+                }
+            }
+            Label { visible: signedTextTokenNames.count === 0; Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("No token available, or token names are ambiguous.") }
+            Label { visible: signedTextTokenSelect.identityError !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: signedTextTokenSelect.identityError }
+            Button { text: qsTr("Refresh"); onClicked: { signedTextTokenSelect.identityError = ""; signedTextTokenNames.model = backend.tokenNames(); signedTextTokenNames.currentIndex = -1; } }
+        }
+    }
+    Dialog {
+        id: signedTextTokenDialog
+        objectName: "signedTextTokenDialog"
+        property string tokenName: ""
+        property string tokenIdentity: ""
+        property string pinState: "unknown"
+        anchors.centerIn: parent
+        width: Math.min(520, win.width - 48)
+        modal: true
+        title: qsTr("Unlock token")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signedTextTokenPin.clear(); signedTextTokenPin.forceActiveFocus(); }
+        onRejected: signedTextTokenPin.clear()
+        onClosed: { signedTextTokenPin.clear(); backend.endSecretEntry(); }
+        onAccepted: {
+            const name = signedTextTokenDialog.tokenName;
+            const found = backend.tokenSigningCertificates(name, signedTextTokenPin.text, signedTextTokenDialog.tokenIdentity).filter(c => c.id.startsWith(name + ":"));
+            signedTextTokenPin.clear();
+            // A failed unlock finds nothing: the listed certificates and the choice stay.
+            signedTextDialog.certificates = backend.mergeCertificates(signedTextDialog.certificates, found);
+            signedTextDialog.tokenError = found.length ? "" : qsTr("No certificate found. Check the token name and PIN before trying again.");
+            if (found.length === 1)
+                signedTextCertificate.currentIndex = 1 + signedTextDialog.certificates.findIndex(c => c.id === found[0].id);
+            else if (found.length > 1)
+                signedTextCertificate.currentIndex = 0;
+        }
+        contentItem: ColumnLayout {
+            Label { text: signedTextTokenDialog.tokenName; Layout.fillWidth: true; elide: Text.ElideRight }
+            TokenPinWarning { pinState: signedTextTokenDialog.pinState }
+            TextField { id: signedTextTokenPin; objectName: "signedTextTokenPin"; visible: signedTextTokenDialog.pinState !== "locked"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("A wrong PIN may lock the token. No automatic retry is performed.") }
+        }
+    }
+    Dialog {
+        id: signingTokenDialog
+        objectName: "signingTokenDialog"
+        property string tokenName: ""
+        property string pinState: "unknown"
+        anchors.centerIn: parent
+        width: Math.min(520, win.width - 48)
+        modal: true
+        title: qsTr("Token PIN")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        closePolicy: Popup.NoAutoClose
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
+        onClosed: { signingTokenPin.clear(); backend.endSecretEntry(); }
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; signingTokenPin.clear(); signingTokenPin.forceActiveFocus(); }
+        onAccepted: {
+            backend.submitTokenPin(signingTokenPin.text);
+            signingTokenPin.clear();
+        }
+        onRejected: { signingTokenPin.clear(); backend.cancelTokenPin(); }
+        contentItem: ColumnLayout {
+            Label { text: signingTokenDialog.tokenName }
+            TokenPinWarning { pinState: signingTokenDialog.pinState }
+            TextField { id: signingTokenPin; objectName: "signingTokenPin"; visible: signingTokenDialog.pinState !== "locked"; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password; Layout.fillWidth: true }
+            Label { text: qsTr("A wrong PIN may lock the token. No automatic retry is performed."); wrapMode: Text.Wrap; Layout.fillWidth: true }
         }
     }
     Timer { id: noticeTimer; interval: 6000; onTriggered: backend.clearNotice() }
@@ -333,6 +470,11 @@ ApplicationWindow {
                     active: signatureMenu.opened
                     accent: win.accent
                     onClicked: signatureMenu.opened ? signatureMenu.close() : win.openSignatureMenu()
+                }
+                BarButton {
+                    text: qsTr("Sign with text")
+                    accent: win.accent
+                    onClicked: signedTextDialog.open()
                 }
                 BarButton {
                     text: qsTr("Text")

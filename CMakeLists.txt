@@ -14,6 +14,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 DBus Test
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(POPPLER REQUIRED IMPORTED_TARGET poppler-qt6)
 pkg_check_modules(QPDF REQUIRED IMPORTED_TARGET libqpdf)
+pkg_check_modules(NSS REQUIRED IMPORTED_TARGET nss)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -23,8 +24,11 @@ add_library(signed_core STATIC ${signed_sources})
 target_include_directories(signed_core PUBLIC src)
 target_link_libraries(signed_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
-  PkgConfig::POPPLER PkgConfig::QPDF)
+  PkgConfig::POPPLER PkgConfig::QPDF PkgConfig::NSS)
 target_compile_options(signed_core PUBLIC -Wall -Wextra)
+if(POPPLER_VERSION VERSION_GREATER_EQUAL "26.09")
+  target_compile_definitions(signed_core PRIVATE SIGNED_POPPLER_HAS_PADES=1)
+endif()
 
 add_executable(signed src/main.cpp src/resources.qrc)
 target_link_libraries(signed PRIVATE signed_core)
@@ -32,6 +36,8 @@ target_link_libraries(signed PRIVATE signed_core)
 enable_testing()
 add_executable(signed_tests tests/signed_tests.cpp)
 target_link_libraries(signed_tests PRIVATE signed_core Qt6::Test)
+add_executable(signed_token_tests tests/token_tests.cpp)
+target_link_libraries(signed_token_tests PRIVATE signed_core)
 add_test(NAME signed_tests COMMAND signed_tests)
 set_tests_properties(signed_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
@@ -40,4 +46,4 @@ set_tests_properties(signed_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscre
 # missing one fails the run rather than skipping these.
 add_test(NAME cli_tests
   COMMAND python3 -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests -p "test_*.py")
-set_tests_properties(cli_tests PROPERTIES ENVIRONMENT SIGNED=$<TARGET_FILE:signed>)
+set_tests_properties(cli_tests PROPERTIES ENVIRONMENT "SIGNED=$<TARGET_FILE:signed>;SIGNED_TOKEN_TESTS=$<TARGET_FILE:signed_token_tests>")

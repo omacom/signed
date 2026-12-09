@@ -1,6 +1,7 @@
 """Exercise the headless commands as an agent would: no display, only files and JSON."""
 import json
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
@@ -69,6 +70,84 @@ class CliTests(unittest.TestCase):
 
     def add_signature(self, name='Alex Morgan'):
         self.signed('add-signature', name, 'photo.png')
+
+    def test_softhsm_token_signing(self):
+        self.check_softhsm_token_signing(always_auth=True)
+
+    def test_softhsm_token_session_signing(self):
+        self.check_softhsm_token_signing(always_auth=False)
+
+    def check_softhsm_token_signing(self, always_auth):
+        helper = os.environ.get('SIGNED_TOKEN_TESTS')
+        module = next((path for path in (Path('/usr/lib/softhsm/libsofthsm2.so'),
+                                          Path('/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so'),
+                                          Path('/usr/local/lib/softhsm/libsofthsm2.so')) if path.is_file()), None)
+        required = ('softhsm2-util', 'pkcs11-tool', 'openssl', 'pdfsig', 'pkg-config')
+        if not helper or not module or any(not shutil.which(name) for name in required):
+            self.skipTest('SoftHSM integration requires the test helper, SoftHSM, OpenSC, OpenSSL and pdfsig')
+        if subprocess.run(['pkg-config', '--atleast-version=26.09', 'poppler-qt6']).returncode:
+            self.skipTest('Token signing requires Poppler 26.09 or newer')
+        tokens = self.root / 'tokens'
+        runtime = self.root / 'runtime'
+        tokens.mkdir()
+        runtime.mkdir(mode=0o700)
+        config = self.root / 'softhsm.conf'
+        config.write_text(f'directories.tokendir = {tokens}\nobjectstore.backend = file\n')
+        self.env.update(SOFTHSM2_CONF=str(config), SIGNED_SOFTHSM_MODULE=str(module),
+                        XDG_RUNTIME_DIR=str(runtime), QT_QPA_PLATFORM='offscreen')
+
+        def run(*command):
+            result = subprocess.run(list(map(str, command)), env=self.env, cwd=self.root,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result
+
+        run('softhsm2-util', '--init-token', '--free', '--label', 'SignedTest',
+            '--so-pin', '12345678', '--pin', '123456')
+        run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', 'key.pem', '-out', 'cert.pem', '-days', '1', '-subj', '/CN=Signed Test',
+            '-addext', 'keyUsage=digitalSignature,nonRepudiation')
+        run('openssl', 'pkcs8', '-topk8', '-nocrypt', '-in', 'key.pem', '-outform', 'DER', '-out', 'key.der')
+        run('openssl', 'x509', '-in', 'cert.pem', '-outform', 'DER', '-out', 'cert.der')
+        run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+            '-keyout', 'newkey.pem', '-out', 'newcert.pem', '-days', '1', '-subj', '/CN=Replacement',
+            '-addext', 'keyUsage=digitalSignature,nonRepudiation')
+        run('openssl', 'pkcs8', '-topk8', '-nocrypt', '-in', 'newkey.pem', '-outform', 'DER', '-out', 'newkey.der')
+        run('openssl', 'x509', '-in', 'newcert.pem', '-outform', 'DER', '-out', 'newcert.der')
+        prefix = ['pkcs11-tool', '--module', str(module), '--token-label', 'SignedTest', '--login', '--pin', '123456']
+        auth_policy = ('--always-auth',) if always_auth else ()
+        run(*prefix, '--write-object', 'key.der', '--type', 'privkey', '--id', '01', '--label', 'SignedTest', *auth_policy)
+        run(*prefix, '--write-object', 'cert.der', '--type', 'cert', '--id', '01', '--label', 'SignedTest')
+        self.signed('token-module', module)
+        # Isolated workaround for a documented NSS/SoftHSM shutdown crash; not applied to the app.
+        self.env['LD_PRELOAD'] = str(module)
+        original = self.pdf.read_bytes()
+        modes = ('good', 'cached', 'wrong', 'warning', 'cancel', 'replace-cert', 'replace') if always_auth else ('repeat', 'cached', 'empty', 'wrong', 'warning')
+        for mode in modes:
+            output = self.root / f'{mode}.pdf'
+            if mode not in ('good', 'cached', 'repeat'):
+                output.write_bytes(b'unchanged destination')
+            run(helper, self.pdf, output, mode)
+            self.assertEqual(self.pdf.read_bytes(), original)
+            if mode in ('good', 'cached', 'repeat'):
+                validation = run('pdfsig', '-nocert', output).stdout
+                self.assertIn('Signature is Valid', validation)
+                self.assertIn('ETSI.CAdES.detached', validation)
+                self.assertIn('Total document signed', validation)
+            else:
+                self.assertEqual(output.read_bytes(), b'unchanged destination')
+            self.assertFalse(list(self.root.glob('.signed-*')))
+            self.assertNotIn('123456', (self.root / 'config/token-test.ini').read_text())
+
+    def test_token_module_must_be_root_owned_and_not_writable(self):
+        module = self.root / 'libfake.so'
+        module.write_bytes(b'not a library')
+        (self.root / 'link.so').symlink_to(module)
+        for path in (module, self.root / 'link.so'):
+            self.assertIn('owned by root', self.signed('token-module', path, code=1).stderr)
+        self.signed('token-module', 'relative.so', code=1)
+        # Nothing was registered: no certificate database appeared.
+        self.assertFalse((self.root / 'data/signed/certificates').exists())
 
     def test_bare_signed_prints_help(self):
         self.assertIn('sign <pdf> <output>', self.signed().stdout)

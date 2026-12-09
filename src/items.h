@@ -21,6 +21,9 @@ struct Item {
     qreal width = 0;    // signatures only
     qreal height = 0;   // signatures only
     QString text;
+    QString certificateId;
+    QString tokenIdentity;
+    QString certificateFingerprint;
     qreal fontSize = 12;
     int imageId = 0;
 
@@ -55,12 +58,15 @@ public:
 
     // Signatures carry their own copy of the image, so the library can change
     // without touching anything already placed.
-    int addSignature(int page, const QImage &image, const QRectF &rect);
+    int addSignature(int page, const QImage &image, const QRectF &rect, const QString &certificateId = {},
+                     const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     QImage image(int imageId) const { return m_images.value(imageId); }
     const QList<Item> &items() const { return m_items; }
     QList<Stamp> stamps() const;
 
     Q_INVOKABLE int addText(int page, qreal x, qreal y, const QString &text, qreal fontSize);
+    int addSignedText(int page, qreal x, qreal y, const QString &text, qreal fontSize, const QString &certificateId,
+                      const QString &tokenIdentity = {}, const QString &certificateFingerprint = {});
     Q_INVOKABLE void move(int row, qreal x, qreal y);
     Q_INVOKABLE void resize(int row, qreal width);
     Q_INVOKABLE void scaleBy(int row, qreal factor);

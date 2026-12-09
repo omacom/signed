@@ -1,9 +1,17 @@
+#include <pk11pub.h>
+#include <secerr.h>
+#include <secmodt.h>
+#include <secport.h>
+
 #include "signer.h"
+#include "protectedmemory.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QUuid>
@@ -12,6 +20,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <memory>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 #include <poppler-form.h>
 #include <poppler-qt6.h>
@@ -69,19 +81,159 @@ QString subjectValue(const QString &value) {
         length.prepend(char(0x80 | length.size()));
     return QLatin1Char('#') + QString::fromLatin1((QByteArray(1, '\x0c') + length + text).toHex());
 }
+
+using Slot = std::unique_ptr<PK11SlotInfo, decltype(&PK11_FreeSlot)>;
+
+Slot findTokenSlot(const QString &name) {
+    Slot slot(nullptr, PK11_FreeSlot);
+    if (name.isEmpty() || name.contains(QLatin1Char(':')) || !ensureBackend(false).isEmpty())
+        return slot;
+    std::unique_ptr<PK11SlotList, decltype(&PK11_FreeSlotList)> tokenSlots(
+        PK11_GetAllTokens(CKM_INVALID_MECHANISM, PR_FALSE, PR_FALSE, nullptr), PK11_FreeSlotList);
+    if (!tokenSlots)
+        return slot;
+    for (auto *entry = tokenSlots->head; entry; entry = entry->next) {
+        if (PK11_IsInternal(entry->slot) || !PK11_IsPresent(entry->slot))
+            continue;
+        const char *label = PK11_GetTokenName(entry->slot);
+        if (!label || QString::fromUtf8(label) != name)
+            continue;
+        if (slot)
+            return Slot(nullptr, PK11_FreeSlot);
+        slot.reset(PK11_ReferenceSlot(entry->slot));
+    }
+    if (slot && !PK11_NeedLogin(slot.get()))
+        slot.reset();
+    return slot;
 }
-QList<Certificate> certificates() {
+
+QByteArray slotIdentity(PK11SlotInfo *slot) {
+    CK_TOKEN_INFO info{};
+    if (!slot || !PK11_IsPresent(slot) || PK11_GetTokenInfo(slot, &info) != SECSuccess)
+        return {};
+    const QByteArray serial(reinterpret_cast<const char *>(info.serialNumber), sizeof(info.serialNumber));
+    if (serial.contains('\0') || serial.trimmed().isEmpty())
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArrayView(reinterpret_cast<const char *>(info.manufacturerID), sizeof(info.manufacturerID)));
+    hash.addData(QByteArrayView(reinterpret_cast<const char *>(info.model), sizeof(info.model)));
+    hash.addData(serial);
+    return hash.result();
+}
+
+class TokenSession {
+public:
+    explicit TokenSession(const QString &name) : m_slot(findTokenSlot(name)) {}
+    ~TokenSession() { close(); }
+
+    QByteArray identity() const { return slotIdentity(m_slot.get()); }
+
+    bool authenticate(const QString &pin) {
+        if (!m_slot || pin.isEmpty() || pin.contains(QChar(u'\0')) || PK11_ProtectedAuthenticationPath(m_slot.get()))
+            return false;
+        QByteArray bytes = pin.toUtf8();
+        m_needsLogout = true;
+        // Unlike PK11_Authenticate, this requires a fresh login even if the slot was logged in.
+        const auto status = PK11_CheckUserPassword(m_slot.get(), bytes.constData());
+        bytes.fill('\0');
+        return status == SECSuccess;
+    }
+
+    bool close() {
+        if (!m_needsLogout)
+            return true;
+        m_needsLogout = false;
+        return PK11_Logout(m_slot.get()) == SECSuccess || PORT_GetError() == SEC_ERROR_TOKEN_NOT_LOGGED_IN;
+    }
+
+private:
+    Slot m_slot;
+    bool m_needsLogout = false;
+};
+
+}
+QStringList tokenNames() {
     if (!ensureBackend(false).isEmpty())
         return {};
+    std::unique_ptr<PK11SlotList, decltype(&PK11_FreeSlotList)> tokenSlots(
+        PK11_GetAllTokens(CKM_INVALID_MECHANISM, PR_FALSE, PR_FALSE, nullptr), PK11_FreeSlotList);
+    if (!tokenSlots)
+        return {};
+    QMap<QString, PK11SlotInfo *> byName;
+    for (auto *entry = tokenSlots->head; entry; entry = entry->next) {
+        if (PK11_IsInternal(entry->slot) || !PK11_IsPresent(entry->slot))
+            continue;
+        const char *name = PK11_GetTokenName(entry->slot);
+        if (name && *name) {
+            const QString tokenName = QString::fromUtf8(name);
+            // NSS nicknames use ':' between the token name and certificate nickname.
+            if (!tokenName.contains(QLatin1Char(':')))
+                byName.insert(tokenName, byName.contains(tokenName) ? nullptr : entry->slot);
+        }
+    }
+    QStringList names;
+    for (auto it = byName.cbegin(); it != byName.cend(); ++it) {
+        if (it.value() && PK11_NeedLogin(it.value()) && !PK11_ProtectedAuthenticationPath(it.value()))
+            names.append(it.key());
+    }
+    return names;
+}
+
+QByteArray tokenIdentity(const QString &tokenName) {
+    return slotIdentity(findTokenSlot(tokenName).get());
+}
+
+PinState tokenPinState(const QString &tokenName) {
+    const Slot slot = findTokenSlot(tokenName);
+    CK_TOKEN_INFO info{};
+    if (!slot || !PK11_IsPresent(slot.get()) || PK11_GetTokenInfo(slot.get(), &info) != SECSuccess)
+        return PinState::Unknown;
+    if (info.flags & CKF_USER_PIN_LOCKED)
+        return PinState::Locked;
+    if (info.flags & CKF_USER_PIN_FINAL_TRY)
+        return PinState::FinalTry;
+    if (info.flags & CKF_USER_PIN_COUNT_LOW)
+        return PinState::CountLow;
+    return PinState::Ok;
+}
+
+namespace {
+
+QList<Certificate> listCertificates(const QString &tokenName) {
     QList<Certificate> out;
     const QVector<Poppler::CertificateInfo> certs = Poppler::getAvailableSigningCertificates();
     for (const Poppler::CertificateInfo &cert : certs) {
         Certificate entry;
         entry.nickname = cert.nickName();
+        if (tokenName.isEmpty() ? entry.nickname.contains(QLatin1Char(':'))
+                                : !entry.nickname.startsWith(tokenName + QLatin1Char(':')))
+            continue;
         entry.commonName = cert.subjectInfo(Poppler::CertificateInfo::EntityInfoKey::CommonName);
         entry.organization = cert.subjectInfo(Poppler::CertificateInfo::EntityInfoKey::Organization);
+        const QByteArray certificateData = cert.certificateData();
+        if (!certificateData.isEmpty())
+            entry.fingerprint = QCryptographicHash::hash(certificateData, QCryptographicHash::Sha256);
         out.append(entry);
     }
+    return out;
+}
+
+}
+
+QList<Certificate> certificates(const QString &tokenName, const QString &pin, const QByteArray &expectedIdentity) {
+    if (!ensureBackend(false).isEmpty())
+        return {};
+    if (tokenName.isEmpty())
+        return listCertificates({});
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return {};
+    TokenSession session(tokenName);
+    if (expectedIdentity.isEmpty() || session.identity() != expectedIdentity || !session.authenticate(pin))
+        return {};
+    const auto out = listCertificates(tokenName);
+    if (!session.close() || session.identity() != expectedIdentity)
+        return {};
     return out;
 }
 
@@ -147,6 +299,9 @@ QString importCertificate(const QString &path, const QString &password,
                           bool *needsPassword, QString *nickname) {
     if (const QString failure = ensureBackend(true); !failure.isEmpty())
         return failure;
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return tr("Could not protect the password in memory.");
 
     const QList<Certificate> before = certificates();
 
@@ -192,7 +347,17 @@ QString importCertificate(const QString &path, const QString &password,
     return tr("the certificate is already in the database.");
 }
 
-Result sign(const QString &path, const QString &certNickname) {
+Result sign(const QString &path, const QString &certNickname, const QString &password,
+            const QString &expectedFingerprint, const QByteArray &expectedTokenIdentity) {
+    const ProtectedMemory memory;
+    if (!memory.ok())
+        return {false, false, tr("Could not protect the password in memory.")};
+    const int separator = certNickname.indexOf(QLatin1Char(':'));
+    const bool token = separator > 0;
+#ifndef SIGNED_POPPLER_HAS_PADES
+    if (token)
+        return {false, false, tr("Token signing requires Poppler 26.09 or newer.")};
+#endif
     if (const QString failure = ensureBackend(false); !failure.isEmpty())
         return {false, false, failure};
 
@@ -202,6 +367,22 @@ Result sign(const QString &path, const QString &certNickname) {
     std::unique_ptr<Poppler::PDFConverter> converter = document->pdfConverter();
     if (!converter)
         return {false, false, tr("this poppler can't sign")};
+
+    const QString tokenName = token ? certNickname.left(separator) : QString();
+    TokenSession session(tokenName);
+    QString commonName;
+    if (token) {
+        if (expectedFingerprint.isEmpty() || expectedTokenIdentity.isEmpty() ||
+            session.identity() != expectedTokenIdentity || !session.authenticate(password))
+            return {false, false, tr("Token certificate unavailable. Check the token and PIN before retrying.")};
+        const auto available = listCertificates(tokenName);
+        const auto match = std::find_if(available.cbegin(), available.cend(), [&](const Certificate &cert) {
+            return cert.nickname == certNickname && cert.fingerprint.toHex() == expectedFingerprint.toLatin1();
+        });
+        if (match == available.cend() || session.identity() != expectedTokenIdentity)
+            return {false, false, tr("Token certificate unavailable. Check the token and PIN before retrying.")};
+        commonName = match->commonName;
+    }
 
     // poppler signs to a new file; a temp sibling keeps a failure from
     // touching what's already there.
@@ -217,6 +398,11 @@ Result sign(const QString &path, const QString &certNickname) {
     // visual part.
     Poppler::PDFConverter::NewSignatureData data;
     data.setCertNickname(certNickname);
+    data.setPassword(token ? password : QString());
+#ifdef SIGNED_POPPLER_HAS_PADES
+    if (token)
+        data.setRequestedSignatureType(Poppler::SMimeSignatureType::ETSI_CAdES_B);
+#endif
     data.setPage(0);
     data.setBoundingRectangle(QRectF());
     data.setSignatureText(QStringLiteral(" "));
@@ -224,7 +410,12 @@ Result sign(const QString &path, const QString &certNickname) {
     data.setBorderWidth(0);
     converter->setOutputFileName(tempName);
 
-    if (!converter->sign(data)) {
+    const bool signedOk = converter->sign(data);
+    if (!session.close() || (token && session.identity() != expectedTokenIdentity)) {
+        QFile::remove(tempName);
+        return {false, false, tr("Token certificate unavailable. Check the token and PIN before retrying.")};
+    }
+    if (!signedOk) {
         QFile::remove(tempName);
         using SR = Poppler::PDFConverter::SigningResult;
         switch (converter->lastSigningResult()) {
@@ -245,6 +436,29 @@ Result sign(const QString &path, const QString &certNickname) {
         }
     }
 
+    if (!expectedFingerprint.isEmpty()) {
+        bool verified = false;
+        auto signedDocument = Poppler::Document::load(tempName);
+        if (signedDocument) {
+            for (const auto &signature : signedDocument->signatures()) {
+                const auto validation = signature->validateAsync(Poppler::FormFieldSignature::ValidateOptions());
+                const auto info = validation.first;
+                signature->validateResult();
+                const QByteArray certData = info.certificateInfo().certificateData();
+                const QByteArray fingerprint = QCryptographicHash::hash(certData, QCryptographicHash::Sha256).toHex();
+                if (!certData.isEmpty() && info.signatureStatus() == Poppler::SignatureValidationInfo::SignatureValid &&
+                    info.signsTotalDocument() && fingerprint == expectedFingerprint.toLatin1()) {
+                    verified = true;
+                    break;
+                }
+            }
+        }
+        if (!verified) {
+            QFile::remove(tempName);
+            return {false, false, tr("the signature or selected certificate could not be verified")};
+        }
+    }
+
     // The temp file was created private; the signed copy keeps the
     // permissions the unsigned one had.
     QFile::setPermissions(tempName, QFile::permissions(path));
@@ -255,7 +469,7 @@ Result sign(const QString &path, const QString &certNickname) {
         QFile::remove(tempName);
         return {false, false, tr("the signed file couldn't replace the original")};
     }
-    return {true, false, {}};
+    return {true, false, {}, commonName};
 }
 
 }

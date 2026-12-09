@@ -9,6 +9,7 @@ import QtQuick.Shapes
 // optional digital seal.
 Rectangle {
     id: dialog
+    objectName: "addSignatureDialog"
 
     property color accent: "#FFD60A"
     property color accentForeground: "black"
@@ -21,7 +22,7 @@ Rectangle {
     // another.
     readonly property var certChoices: [{id: "", label: qsTr("None")}]
         .concat(certs.map(cert => ({id: cert.id, label: cert.name + (cert.organization !== "" && cert.organization !== cert.name ? " · " + cert.organization : "")})))
-        .concat([{id: "new", label: qsTr("Create a certificate")}, {id: "import", label: qsTr("Import a .p12 file…")}])
+        .concat([{id: "new", label: qsTr("Create a certificate")}, {id: "import", label: qsTr("Import a .p12 file…")}, {id: "token", label: qsTr("Unlock a token…")}])
     signal saved(string name)
 
     function open() {
@@ -57,7 +58,9 @@ Rectangle {
             error = invalid;
             return;
         }
-        const failure = backend.saveSignature(name, orgField.text.trim(), certId);
+        const cert = certs.find(item => item.id === certId);
+        const failure = backend.saveSignature(name, orgField.text.trim(), certId,
+                                              cert ? cert.tokenIdentity : "", cert ? cert.fingerprint : "");
         if (failure !== "") {
             error = failure;
             return;
@@ -76,8 +79,10 @@ Rectangle {
     Keys.onEscapePressed: close()
 
     Rectangle {
+        objectName: "signatureEditorPanel"
         anchors.centerIn: parent
-        width: 620
+        visible: !tokenSelectDialog.opened && !tokenDialog.opened
+        width: Math.min(620, dialog.width - 48)
         height: layout.implicitHeight + 48
         radius: theme.radius
         color: "#1c1c1e"
@@ -219,7 +224,9 @@ Rectangle {
                     Label {
                         Layout.fillWidth: true
                         visible: dialog.certId !== ""
-                        text: qsTr("Saved copies are sealed, so any later change shows. Self-signed: it proves the file wasn't altered, not who signed it.")
+                        text: dialog.certId === "new"
+                            ? qsTr("Saved copies are sealed, so any later change shows. Self-signed: it proves the file wasn't altered, not who signed it.")
+                            : qsTr("Saved copies are sealed, so any later change shows. The signer's identity depends on trust in the certificate.")
                         color: "#8e8e93"
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -243,6 +250,9 @@ Rectangle {
                         if (id === "import") {
                             backend.importCertificate();
                             dialog.selectCert(dialog.certId);  // stays put until the import lands
+                        } else if (id === "token") {
+                            dialog.selectCert(dialog.certId);
+                            tokenSelectDialog.open();
                         } else {
                             dialog.certChosen = true;
                             dialog.certId = id;
@@ -299,6 +309,73 @@ Rectangle {
         }
     }
 
+    Dialog {
+        id: tokenSelectDialog
+        objectName: "tokenSelectDialog"
+        anchors.centerIn: parent
+        width: Math.min(520, dialog.width - 48)
+        modal: true
+        title: qsTr("Select a token")
+        property string identityError: ""
+        standardButtons: Dialog.Cancel
+        onOpened: { identityError = ""; tokenNames.model = backend.tokenNames(); tokenNames.currentIndex = -1; }
+        contentItem: ColumnLayout {
+            ComboBox {
+                id: tokenNames
+                objectName: "tokenNames"
+                Layout.fillWidth: true
+                displayText: currentIndex < 0 ? qsTr("Select a token") : currentText
+                onActivated: {
+                    const identity = backend.tokenIdentity(currentText);
+                    if (identity === "") { tokenSelectDialog.identityError = qsTr("Token identity unavailable. Refresh and try again."); return; }
+                    tokenDialog.tokenName = currentText;
+                    tokenDialog.tokenIdentity = identity;
+                    tokenSelectDialog.close();
+                    tokenDialog.open();
+                }
+            }
+            Label { visible: tokenNames.count === 0; Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("No token available, or token names are ambiguous.") }
+            Label { visible: tokenSelectDialog.identityError !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: tokenSelectDialog.identityError }
+            Button { text: qsTr("Refresh"); onClicked: { tokenSelectDialog.identityError = ""; tokenNames.model = backend.tokenNames(); tokenNames.currentIndex = -1; } }
+        }
+    }
+    Dialog {
+        id: tokenDialog
+        objectName: "tokenUnlockDialog"
+        property string tokenName: ""
+        property string tokenIdentity: ""
+        property string pinState: "unknown"
+        anchors.centerIn: parent
+        width: Math.min(520, dialog.width - 48)
+        modal: true
+        title: qsTr("Unlock token")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAboutToShow: { backend.beginSecretEntry(); pinState = backend.tokenPinState(tokenName); }
+        onOpened: { standardButton(Dialog.Ok).enabled = pinState !== "locked"; tokenPin.clear(); tokenPin.forceActiveFocus(); }
+        onRejected: tokenPin.clear()
+        onClosed: { tokenPin.clear(); backend.endSecretEntry(); }
+        onAccepted: {
+            const name = tokenDialog.tokenName;
+            const found = backend.tokenSigningCertificates(name, tokenPin.text, tokenDialog.tokenIdentity).filter(cert => cert.id.startsWith(name + ":"));
+            tokenPin.clear();
+            // A failed unlock finds nothing: the listed certificates stay.
+            dialog.certs = backend.mergeCertificates(dialog.certs, found);
+            if (found.length > 0) {
+                dialog.certChosen = found.length === 1;
+                dialog.selectCert(found.length === 1 ? found[0].id : "");
+                dialog.importError = "";
+            } else {
+                dialog.importError = qsTr("No certificate found. Check the token name and PIN before trying again.");
+            }
+        }
+        contentItem: ColumnLayout {
+            Label { text: tokenDialog.tokenName; Layout.fillWidth: true; elide: Text.ElideRight }
+            TokenPinWarning { pinState: tokenDialog.pinState }
+            TextField { id: tokenPin; objectName: "tokenUnlockPin"; visible: tokenDialog.pinState !== "locked"; Layout.fillWidth: true; placeholderText: qsTr("Token PIN"); echoMode: TextInput.Password }
+            Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: qsTr("A wrong PIN may lock the token. No automatic retry is performed.") }
+        }
+    }
+
     // The password of an imported .p12 file, asked for only when the file
     // turns out to be protected. The app never stores it.
     Rectangle {
@@ -309,6 +386,17 @@ Rectangle {
 
         MouseArea { anchors.fill: parent }
         Keys.onEscapePressed: cancel()
+
+        // Non-dumpable for as long as the password field is on screen, and
+        // the typed text never outlives it, whichever way it closes.
+        onVisibleChanged: {
+            if (visible) {
+                backend.beginSecretEntry();
+            } else {
+                passwordField.text = "";
+                backend.endSecretEntry();
+            }
+        }
 
         function open() {
             passwordField.text = "";
@@ -322,6 +410,7 @@ Rectangle {
         }
         function accept() {
             backend.importCertificatePassword(passwordField.text);
+            passwordField.text = "";
         }
 
         property string error: ""

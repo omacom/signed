@@ -11,6 +11,8 @@
 #include <QProcess>
 #include <QPdfWriter>
 #include <QTemporaryDir>
+#include <sys/prctl.h>
+#include <utime.h>
 #include <QtTest>
 
 #include <poppler-form.h>
@@ -21,6 +23,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include "backend.h"
+#include "cli.h"
 #include "items.h"
 #include "signatures.h"
 #include "signer.h"
@@ -339,6 +342,7 @@ private slots:
     }
 
     void keyringStartsEmptyAndUnwritten() {
+        QVERIFY(Signer::tokenNames().isEmpty());
         QVERIFY(Signer::certificates().isEmpty());
         // Looking isn't asking: no database appears until a certificate does.
         QVERIFY(!QFileInfo::exists(QDir(dataHome.path()).filePath("data/signed/certificates")));
@@ -983,6 +987,10 @@ private slots:
         QCOMPARE(certs.at(0).nickname, nickname);
         QCOMPARE(certs.at(0).commonName, QStringLiteral("#1 Morgan, Ærø"));
         QCOMPARE(certs.at(0).organization, QStringLiteral("#1 Morgan, Ærø"));
+        QVERIFY(Signer::tokenNames().isEmpty());
+        QVERIFY(Signer::tokenIdentity(QStringLiteral("MissingToken")).isEmpty());
+        QCOMPARE(certs.at(0).fingerprint.size(), 32);
+        QVERIFY(Signer::certificates(QStringLiteral("MissingToken"), QStringLiteral("wrong-pin")).isEmpty());
 
         QTemporaryDir dir;
         const QString source = dir.filePath("lease.pdf");
@@ -997,7 +1005,16 @@ private slots:
         // The signature is invisible: signing changes nothing on the page.
         const QImage before = render(target, 0);
         const QFile::Permissions permissions = QFile::permissions(target);
-        const Signer::Result result = Signer::sign(target, nickname);
+        QFile savedBefore(target);
+        QVERIFY(savedBefore.open(QIODevice::ReadOnly));
+        const QByteArray originalBytes = savedBefore.readAll();
+        savedBefore.close();
+        const auto wrong = Signer::sign(target, nickname, {}, QString(64, QLatin1Char('0')));
+        QVERIFY(!wrong.ok);
+        QVERIFY(savedBefore.open(QIODevice::ReadOnly));
+        QCOMPARE(savedBefore.readAll(), originalBytes);
+        savedBefore.close();
+        const Signer::Result result = Signer::sign(target, nickname, {}, QString::fromLatin1(certs.at(0).fingerprint.toHex()));
         if (!result.ok)
             QFAIL(qPrintable(QStringLiteral("signing failed: %1").arg(result.error)));
         QCOMPARE(render(target, 0), before);
@@ -1010,6 +1027,116 @@ private slots:
         QCOMPARE(signatures.size(), 1);
         QCOMPARE(signatures.at(0)->signatureType(), Poppler::FormFieldSignature::AdbePkcs7detached);
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    // Non-dumpable only while a secret is in use: a non-dumpable process hides
+    // /proc/<pid>/root, and the desktop portal's file chooser refuses it.
+    void signingProtectsMemoryOnlyWhileInUse() {
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QTemporaryDir dir;
+        const QString source = dir.filePath("dumpable.pdf");
+        writeBasePdf(source, 1);
+        const auto certs = Signer::certificates();
+        QVERIFY(!certs.isEmpty());
+        QVERIFY(Signer::sign(source, certs.first().nickname).ok);
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+
+        // An outer guard's state is left alone.
+        QCOMPARE(prctl(PR_SET_DUMPABLE, 0), 0);
+        writeBasePdf(source, 1);
+        const bool signedAgain = Signer::sign(source, certs.first().nickname).ok;
+        const int after = prctl(PR_GET_DUMPABLE);
+        prctl(PR_SET_DUMPABLE, 1);
+        QVERIFY(signedAgain);
+        QCOMPARE(after, 0);
+    }
+
+    // A library is only as safe as every directory above it.
+    void moduleTrustChecksEveryDirectory() {
+        struct Entry { unsigned owner; unsigned mode; };
+        QMap<QString, Entry> tree{{"/", {0, 040755}},          {"/usr", {0, 040755}},
+                                  {"/usr/lib", {0, 040755}},   {"/usr/lib/pkcs11", {0, 040755}},
+                                  {"/usr/lib/pkcs11/m.so", {0, 0100755}}};
+        const FileLookup lookup = [&tree](const QString &path, unsigned *owner, unsigned *mode) {
+            if (!tree.contains(path))
+                return false;
+            *owner = tree[path].owner;
+            *mode = tree[path].mode;
+            return true;
+        };
+        const QString module = "/usr/lib/pkcs11/m.so";
+        QCOMPARE(moduleTrustProblem(module, lookup), QString());
+
+        tree["/usr"].mode = 040775;  // group-writable, two levels above
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr must not be writable"));
+        tree["/usr"].mode = 041777;  // sticky doesn't excuse it
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr must not be writable"));
+        tree["/usr"].mode = 040755;
+        tree["/"].mode = 040757;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/ must not be writable"));
+        tree["/"].mode = 040755;
+        tree["/usr/lib"].owner = 1000;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("/usr/lib must be a directory owned by root"));
+        tree["/usr/lib"].owner = 0;
+        tree["/usr/lib/pkcs11/m.so"].mode = 0100775;
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith(module + " must not be writable"));
+        tree["/usr/lib/pkcs11/m.so"].mode = 0100755;
+        tree.remove("/usr/lib");
+        QVERIFY(moduleTrustProblem(module, lookup).startsWith("Could not inspect /usr/lib"));
+    }
+
+    // The PIN dialogs hold the process non-dumpable from the first keystroke.
+    void secretEntryIsProtectedWhileDialogsAreOpen() {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QVERIFY(!backend.secretEntryActive());
+        backend.endSecretEntry();  // unbalanced: ignored
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        backend.beginSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        backend.beginSecretEntry();  // a second dialog overlaps the first
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        QVERIFY(backend.secretEntryActive());
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+        QVERIFY(!backend.secretEntryActive());
+
+        // Signing inside an open dialog leaves the dialog's state alone.
+        backend.beginSecretEntry();
+        {
+            ProtectedMemory inner;
+            QVERIFY(inner.ok());
+        }
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 0);
+        backend.endSecretEntry();
+        QCOMPARE(prctl(PR_GET_DUMPABLE), 1);
+
+        // Never restored when the process was already non-dumpable.
+        QCOMPARE(prctl(PR_SET_DUMPABLE, 0), 0);
+        backend.beginSecretEntry();
+        backend.endSecretEntry();
+        const int after = prctl(PR_GET_DUMPABLE);
+        prctl(PR_SET_DUMPABLE, 1);
+        QCOMPARE(after, 0);
+    }
+
+    // A failed token unlock finds nothing and must not empty the list.
+    void mergingCertificatesKeepsTheListed() {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        const auto cert = [](const QString &id, const QString &fingerprint) {
+            return QVariant(QVariantMap{{"id", id}, {"fingerprint", fingerprint}});
+        };
+        const QVariantList listed{cert("soft", "aa"), cert("Tok:one", "bb")};
+        QCOMPARE(backend.mergeCertificates(listed, {}), listed);
+        const QVariantList merged = backend.mergeCertificates(listed, {cert("Tok:one", "cc"), cert("Tok:two", "dd")});
+        QCOMPARE(merged, (QVariantList{cert("soft", "aa"), cert("Tok:one", "cc"), cert("Tok:two", "dd")}));
     }
 
     void failedCertificateLeavesTheSignatureUnsaved() {
@@ -1062,13 +1189,246 @@ private slots:
         QVERIFY(backend.saveTo(unsealed));
         QCOMPARE(backend.notice(), QStringLiteral("Saved unsealed.pdf"));
         QCOMPARE(int(Poppler::Document::load(unsealed)->signatures().size()), 0);
-        // Once chosen, it seals.
+        // Once chosen and placed, it seals.
         settings.setValue("signatureKey/David", Signer::certificates().at(0).nickname);
+        backend.items()->remove(0);
+        QVERIFY(backend.placeSignature("David", 0, 300, 400) >= 0);
         const QString sealed = dir.filePath("sealed.pdf");
         QVERIFY(backend.saveTo(sealed));
         QVERIFY(backend.notice().contains(QStringLiteral("signed with #1 Morgan, Ærø")));
         QCOMPARE(int(Poppler::Document::load(sealed)->signatures().size()), 1);
     }
+    void savingClearsStaleTransactionDirectories() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage image(60, 30, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QCOMPARE(library.add("Test", image), QString());
+        settings.setValue("signatureKey/Test", Signer::certificates().at(0).nickname);
+
+        const QDateTime old = QDateTime::currentDateTime().addDays(-1);
+        auto makeLeftover = [&](const QString &name, bool aged) {
+            const QString path = dir.filePath(name);
+            QVERIFY(QDir().mkpath(path));
+            QFile file(path + "/document.pdf");
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("unsigned");
+            file.close();
+            if (aged) {
+                struct utimbuf times{old.toSecsSinceEpoch(), old.toSecsSinceEpoch()};
+                QVERIFY(utime(QFile::encodeName(path + "/document.pdf").constData(), &times) == 0);
+                QVERIFY(utime(QFile::encodeName(path).constData(), &times) == 0);
+            }
+        };
+        makeLeftover(".signed-aaaaaa", true);   // stale: removed
+        makeLeftover(".signed-bbbbbb", false);  // recent: kept
+        makeLeftover(".signed-cccccc", true);   // stale but holds a subdirectory: kept
+        QVERIFY(QDir().mkpath(dir.filePath(".signed-cccccc/sub")));
+        makeLeftover(".signed-dddddd", true);   // stale but holds a symlink: kept
+        QVERIFY(QFile::link(source, dir.filePath(".signed-dddddd/link")));
+        makeLeftover(".signed-ee", true);       // not the transaction name: kept
+        makeLeftover("signed-ffffff", true);    // not hidden: kept
+        for (const char *name : {".signed-cccccc", ".signed-dddddd"}) {  // adding entries refreshed them
+            struct utimbuf times{old.toSecsSinceEpoch(), old.toSecsSinceEpoch()};
+            QVERIFY(utime(QFile::encodeName(dir.filePath(name)).constData(), &times) == 0);
+        }
+        // A symlink to a directory with a matching name is never followed.
+        makeLeftover("elsewhere", true);
+        QVERIFY(QFile::link(dir.filePath("elsewhere"), dir.filePath(".signed-gggggg")));
+
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("Test", 0, 100, 100) >= 0);
+        QVERIFY(backend.saveTo(dir.filePath("result.pdf")));
+
+        QVERIFY(!QFileInfo::exists(dir.filePath(".signed-aaaaaa")));
+        for (const char *kept : {".signed-bbbbbb", ".signed-cccccc", ".signed-dddddd", ".signed-ee", "signed-ffffff"})
+            QVERIFY2(QFileInfo::exists(dir.filePath(kept)), kept);
+        QVERIFY(QFileInfo(dir.filePath(".signed-gggggg")).isSymLink());
+        QVERIFY(QFileInfo::exists(dir.filePath("elsewhere/document.pdf")));
+        QVERIFY(QFileInfo::exists(source));
+    }
+
+    void placedSealSurvivesLibraryChanges() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage image(60, 30, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QCOMPARE(library.add("Test", image), QString());
+        const auto cert = Signer::certificates().at(0);
+        settings.setValue("signatureKey/Test", cert.nickname);
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("Test", 0, 100, 100) >= 0);
+        backend.removeSignature("Test");
+        QCOMPARE(backend.signatureKey("Test"), QString());
+        const QString output = dir.filePath("result.pdf");
+        QVERIFY(backend.saveTo(output));
+        const auto document = Poppler::Document::load(output);
+        QVERIFY(document);
+        QCOMPARE(document->signatures().size(), 1);
+        QCOMPARE(signatureStatus(*document->signatures().at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    void removedBindingCannotMakePlacedSignatureUnsigned() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage image(60, 30, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QCOMPARE(library.add("Test", image), QString());
+        settings.setValue("signatureKey/Test", "missing-certificate");
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("Test", 0, 100, 100) >= 0);
+        backend.removeSignature("Test");
+        const QString output = dir.filePath("result.pdf");
+        QVERIFY(!backend.saveTo(output));
+        QVERIFY(!QFileInfo::exists(output));
+        QVERIFY(backend.dirty());
+    }
+
+    void signedTextSealsWithoutAnImage() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const QString cert = Signer::certificates().at(0).nickname;
+        QCOMPARE(backend.placeSignedText(0, 100, 100, QString(), cert), -1);
+        QCOMPARE(backend.placeSignedText(0, 100, 100, "Approved", QString()), -1);
+        QVERIFY(backend.placeSignedText(0, 100, 100, "Approved", cert) >= 0);
+        backend.items()->undo();
+        QCOMPARE(backend.items()->count(), 0);
+        backend.items()->redo();
+        QCOMPARE(backend.items()->count(), 1);
+        const QString target = dir.filePath("signed-text.pdf");
+        QFile previous(target);
+        QVERIFY(previous.open(QIODevice::WriteOnly));
+        QVERIFY(previous.write("old target") > 0);
+        previous.close();
+        QFile original(source);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        const QByteArray originalBytes = original.readAll();
+        original.close();
+        QVERIFY(backend.saveTo(target));
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), originalBytes);
+        QVERIFY(!backend.dirty());
+        QVERIFY(backend.notice().contains(QStringLiteral("signed with")));
+        auto document = Poppler::Document::load(target);
+        QVERIFY(document);
+        QCOMPARE(document->signatures().size(), 1);
+        QCOMPARE(signatureStatus(*document->signatures().at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+        QVERIFY(document->page(0)->text(QRectF()).contains(QStringLiteral("Approved")));
+    }
+
+    void multipleCertificatesFailurePreservesTarget() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const QString cert = Signer::certificates().at(0).nickname;
+        QVERIFY(backend.placeSignedText(0, 100, 100, "First", cert) >= 0);
+        QVERIFY(backend.placeSignedText(0, 100, 150, "Second", "zzMissing:certificate",
+                                        QString(64, QLatin1Char('a')), QString(64, QLatin1Char('b'))) >= 0);
+        int prompts = 0;
+        connect(&backend, &Backend::tokenPinRequested, &backend, [&](const QString &) {
+            ++prompts;
+            backend.cancelTokenPin();
+        });
+        const QString target = dir.filePath("existing.pdf");
+        QFile previous(target);
+        QVERIFY(previous.open(QIODevice::WriteOnly));
+        QCOMPARE(previous.write("existing"), qint64(8));
+        previous.close();
+        QVERIFY(!backend.saveTo(target));
+        QCOMPARE(prompts, 0);
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        QCOMPARE(previous.readAll(), QByteArray("existing"));
+        QVERIFY(backend.dirty());
+        QCOMPARE(QDir(dir.path()).entryList({".signed-*"}, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).size(), 0);
+    }
+
+    void conflictingTokenIdentitiesNeverSave() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        const QString fingerprint(64, QLatin1Char('a'));
+        const QString identity(64, QLatin1Char('b'));
+        QVERIFY(backend.placeSignedText(0, 100, 100, "One", "Token:certificate", identity, fingerprint) >= 0);
+        QVERIFY(backend.placeSignedText(0, 100, 150, "Two", "Token:certificate", QString(64, QLatin1Char('c')), fingerprint) >= 0);
+        int prompts = 0;
+        connect(&backend, &Backend::tokenPinRequested, &backend, [&](const QString &) { ++prompts; backend.cancelTokenPin(); });
+        const QString target = dir.filePath("result.pdf");
+        QVERIFY(!backend.saveTo(target));
+        QCOMPARE(prompts, 0);
+        QVERIFY(!QFileInfo::exists(target));
+        QVERIFY(backend.dirty());
+    }
+
+    void tokenPinCancellationAndMissingTokenNeverSign() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage image(60, 30, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QCOMPARE(library.add("Token", image), QString());
+        settings.setValue("signatureKey/Token", "AbsentToken:AbsentCertificate");
+        settings.setValue("signatureTokenIdentity/Token", QString(64, QLatin1Char('a')));
+        settings.setValue("signatureCertFingerprint/Token", QString(64, QLatin1Char('b')));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("Token", 0, 100, 100) >= 0);
+        int prompts = 0;
+        int saved = 0;
+        connect(&backend, &Backend::saved, &backend, [&] { ++saved; });
+        connect(&backend, &Backend::tokenPinRequested, &backend, [&](const QString &) {
+            ++prompts;
+            backend.cancelTokenPin();
+        });
+        const QString cancelled = dir.filePath("cancelled.pdf");
+        QVERIFY(!backend.saveTo(cancelled));
+        QVERIFY(backend.notice().contains(QStringLiteral("identity changed")));
+        QVERIFY(!QFileInfo::exists(cancelled));
+        QVERIFY(backend.dirty());
+        QCOMPARE(saved, 0);
+        QCOMPARE(prompts, 0);
+        const QString missing = dir.filePath("missing.pdf");
+        const QByteArray original("existing target must remain unchanged");
+        QFile previous(missing);
+        QVERIFY(previous.open(QIODevice::WriteOnly));
+        QCOMPARE(previous.write(original), original.size());
+        previous.close();
+        QVERIFY(!backend.saveTo(missing));
+        QVERIFY(backend.notice().contains(QStringLiteral("Signing failed")));
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        QCOMPARE(previous.readAll(), original);
+        QVERIFY(backend.dirty());
+        QCOMPARE(saved, 0);
+        QCOMPARE(prompts, 0);
+        QCOMPARE(QDir(dir.path()).entryList({".signed-*"}, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).size(), 0);
+    }
+
     void savingASignatureWithoutACertificateUnbindsIt() {
         QTemporaryDir dir;
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
