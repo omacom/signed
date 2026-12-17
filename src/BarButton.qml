@@ -4,6 +4,8 @@ import QtQuick.Shapes
 
 // A top-bar button: optional stroked icon, a label, and the key that does the
 // same thing, so the shortcuts teach themselves.
+// Its text keeps its size at any Omarchy text size: the rows of these neither
+// wrap nor scroll.
 Rectangle {
     id: button
 
@@ -54,7 +56,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: button.text
             color: button.primary ? button.accentForeground : "white"
-            font.pixelSize: Math.round(13 * theme.textScale)
+            font.pixelSize: 13
             font.weight: button.primary ? Font.DemiBold : Font.Normal
         }
 
@@ -78,7 +80,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: button.key
             color: button.primary ? Qt.rgba(0, 0, 0, 0.45) : "#7a7a80"
-            font.pixelSize: Math.round(11 * theme.textScale)
+            font.pixelSize: 11
         }
     }
 }
