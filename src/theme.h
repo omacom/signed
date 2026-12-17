@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QFileSystemWatcher>
 #include <QObject>
 #include <QProcess>
@@ -10,6 +11,9 @@ class Theme : public QObject {
     Q_PROPERTY(QString accent READ accent NOTIFY changed)
     Q_PROPERTY(QString accentForeground READ accentForeground NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
+    Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY changed)
+    // Omarchy's text size over its default, 12px, which every size in the QML is drawn at.
+    Q_PROPERTY(qreal textScale READ textScale NOTIFY changed)
 
 public:
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {});
@@ -18,8 +22,12 @@ public:
     QString accent() const { return m_accent; }
     QString accentForeground() const;
     int radius() const { return m_radius; }
+    QString fontFamily() const { return m_fontFamily; }
+    qreal textScale() const { return m_textScale; }
 
     static QString readAccent(const QString &path);
+    // `base-size` under `[font]` in a shell.toml, or 0 when it isn't set.
+    static int readBaseSize(const QString &path);
 
 signals:
     void changed();
@@ -29,7 +37,12 @@ private:
     void refreshRounding();
 
     QString m_directory;
+    QString m_shellConfig;
+    QString m_fontConfig;
+    QDateTime m_fontConfigTime;
     QString m_accent = "#FFD60A";
+    QString m_fontFamily = "monospace";
+    qreal m_textScale = 1;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;

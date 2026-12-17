@@ -54,7 +54,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: button.text
             color: button.primary ? button.accentForeground : "white"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * theme.textScale)
             font.weight: button.primary ? Font.DemiBold : Font.Normal
         }
 
@@ -78,8 +78,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             text: button.key
             color: button.primary ? Qt.rgba(0, 0, 0, 0.45) : "#7a7a80"
-            font.pixelSize: 11
-            font.family: "monospace"
+            font.pixelSize: Math.round(11 * theme.textScale)
         }
     }
 }

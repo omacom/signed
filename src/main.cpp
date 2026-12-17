@@ -26,11 +26,12 @@ int main(int argc, char *argv[]) {
     const QByteArray first = argc > 1 ? QByteArray(argv[1]) : QByteArray();
     const bool command = argc == 1 || isCliCommand(first) || first == "--help" || first == "-h" ||
                          first == "--version" || first == "-v";
-    if (command) {
+    if (command)
         qputenv("QT_QPA_PLATFORM", "offscreen");
-        // Qt's GTK platform theme opens a display of its own.
-        qputenv("QT_QPA_PLATFORMTHEME", "generic");
-    }
+
+    // Signed sets its own style, fonts and colors; the session's platform theme
+    // (qtengine on Omarchy) would only add QtWidgets, KF6 and a portal read.
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
 
     QGuiApplication app(argc, argv);
     app.setApplicationName("signed");

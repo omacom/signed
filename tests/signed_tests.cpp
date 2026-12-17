@@ -384,6 +384,26 @@ private slots:
         QCOMPARE(theme.accentForeground(), QString("white"));
     }
 
+    void themeFollowsOmarchyFontAndTextSize() {
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("theme");
+        writeFile(dir.path() + "/theme/shell.toml", "[font]\nbase-size = 15\n");
+        Theme theme(dir.path());
+        QCOMPARE(theme.textScale(), 1.25);
+        QCOMPARE(theme.fontFamily(), QString("monospace"));
+
+        // The user's text size wins over the theme's, as `omarchy display text size` writes it.
+        QDir(dir.path()).mkpath("omarchy");
+        writeFile(dir.path() + "/omarchy/shell.toml", "[bar]\nbase-size = 30\n[font]\nbase-size = 18\n");
+        QTRY_COMPARE(theme.textScale(), 1.5);
+
+        // `omarchy font set` rewrites fonts.conf, and the family is resolved afresh.
+        QDir(dir.path()).mkpath("fontconfig");
+        writeFile(dir.path() + "/fontconfig/fonts.conf", "<fontconfig/>\n");
+        QTRY_VERIFY(theme.fontFamily() != QString("monospace"));
+        QVERIFY(!theme.fontFamily().isEmpty());
+    }
+
     void translatorFallsBackToEnglish() {
         QTemporaryDir dir;
         Translator translator(dir.path() + "/language", dir.path());
