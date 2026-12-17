@@ -558,6 +558,7 @@ ApplicationWindow {
         Rectangle { width: parent.width; height: 1; color: "black" }
 
         Label {
+            id: statusLabel
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
@@ -586,6 +587,9 @@ ApplicationWindow {
 
             Label {
                 anchors.verticalCenter: parent.verticalCenter
+                // Gives way to the page line when a large text size leaves no room for both.
+                width: Math.min(implicitWidth, Math.max(0, statusBar.width - (statusLabel.visible ? statusLabel.width : 0) - 90))
+                elide: Text.ElideRight
                 text: {
                     if (backend.notice !== "")
                         return backend.notice;
@@ -673,6 +677,8 @@ ApplicationWindow {
             anchors.centerIn: parent
             width: helpLayout.implicitWidth + 64
             height: helpLayout.implicitHeight + 56
+            // Shrunk to fit when a large Omarchy text size makes it bigger than the window.
+            scale: Math.min(1, (parent.width - 32) / width, (parent.height - 32) / height)
             radius: theme.radius
             color: "#1c1c1e"
 
