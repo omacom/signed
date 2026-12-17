@@ -202,6 +202,8 @@ Rectangle {
                 text: dialog.error !== "" ? dialog.error : qsTr("This replaces the saved signature “%1”.").arg(nameField.text.trim())
                 color: dialog.error !== "" ? dialog.accent : "#b8b8bc"
                 font.pixelSize: Math.round(12 * theme.textScale)
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
             }
 
             // The digital seal is optional and starts off: most people only

@@ -547,6 +547,8 @@ ApplicationWindow {
     }
 
     // --- status line ---
+    // Its text keeps its size at any Omarchy text size, as the bar buttons do: the
+    // page line and a notice share one fixed row that neither wraps nor elides.
     Rectangle {
         id: statusBar
         anchors.bottom: parent.bottom
@@ -558,7 +560,6 @@ ApplicationWindow {
         Rectangle { width: parent.width; height: 1; color: "black" }
 
         Label {
-            id: statusLabel
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
@@ -576,7 +577,7 @@ ApplicationWindow {
                 return s;
             }
             color: "#b8b8bc"
-            font.pixelSize: Math.round(12 * theme.textScale)
+            font.pixelSize: 12
         }
 
         Row {
@@ -587,9 +588,6 @@ ApplicationWindow {
 
             Label {
                 anchors.verticalCenter: parent.verticalCenter
-                // Gives way to the page line when a large text size leaves no room for both.
-                width: Math.min(implicitWidth, Math.max(0, statusBar.width - (statusLabel.visible ? statusLabel.width : 0) - 90))
-                elide: Text.ElideRight
                 text: {
                     if (backend.notice !== "")
                         return backend.notice;
@@ -605,7 +603,7 @@ ApplicationWindow {
                     return qsTr("Drag to move · drag the corner or [ ] to resize");
                 }
                 color: backend.notice !== "" ? win.accent : "#8e8e93"
-                font.pixelSize: Math.round(12 * theme.textScale)
+                font.pixelSize: 12
             }
             Rectangle {
                 width: 22
