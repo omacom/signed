@@ -1,5 +1,6 @@
 // signed — sign PDFs and fill them in with text and dates.
 
+#include <QFont>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -30,7 +31,7 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     // Signed sets its own style, fonts and colors; the session's platform theme
-    // (qtengine on Omarchy) would only add QtWidgets, KF6 and a portal read.
+    // (qtengine on Omarchy) would only add KF6 libraries and a portal read.
     qputenv("QT_QPA_PLATFORMTHEME", "generic");
 
     QGuiApplication app(argc, argv);
@@ -53,6 +54,11 @@ int main(int argc, char *argv[]) {
     if (first == "open")
         args.removeAt(1);
 
+    // Omarchy points fontconfig's monospace at the font picked in its menu, so
+    // anything that sets no font of its own takes the user's, never Qt's default.
+    QFont font("monospace");
+    font.setStyleHint(QFont::Monospace);
+    app.setFont(font);
     QQuickStyle::setStyle("Material");
     qmlRegisterType<TextItem>("Signed", 1, 0, "TextItem");
 
