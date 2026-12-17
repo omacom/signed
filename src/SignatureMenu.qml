@@ -58,7 +58,7 @@ Popup {
                 text: qsTr("Add an image of your signature — a scan or a photo of it on white paper.")
                 wrapMode: Text.WordWrap
                 color: "#b8b8bc"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * theme.textScale)
             }
 
             Repeater {
@@ -108,7 +108,7 @@ Popup {
                         text: row.name
                         elide: Text.ElideRight
                         color: "white"
-                        font.pixelSize: 13
+                        font.pixelSize: Math.round(13 * theme.textScale)
                     }
                     Label {
                         id: remove
@@ -118,7 +118,7 @@ Popup {
                         visible: rowHover.hovered
                         text: "×"
                         color: removeHover.hovered ? "white" : "#8e8e93"
-                        font.pixelSize: 18
+                        font.pixelSize: Math.round(18 * theme.textScale)
                         HoverHandler { id: removeHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: menu.deleteRequested(row.name) }
                     }
@@ -148,7 +148,7 @@ Popup {
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("+ Add signature…")
                     color: menu.accent
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * theme.textScale)
                     font.weight: Font.DemiBold
                 }
             }

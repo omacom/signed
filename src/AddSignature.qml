@@ -88,13 +88,13 @@ Rectangle {
             anchors.margins: 24
             spacing: 0
 
-            Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+            Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: Math.round(17 * theme.textScale); font.weight: Font.DemiBold }
             Label {
                 Layout.topMargin: 4
                 Layout.bottomMargin: 18
                 text: qsTr("Use a scan or a well-lit photo of your signature on white paper.")
                 color: "#b8b8bc"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * theme.textScale)
             }
 
             RowLayout {
@@ -116,7 +116,7 @@ Rectangle {
                         mipmap: true
                     }
                 }
-                Label { text: "→"; color: "#8e8e93"; font.pixelSize: 20 }
+                Label { text: "→"; color: "#8e8e93"; font.pixelSize: Math.round(20 * theme.textScale) }
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 170
@@ -152,7 +152,7 @@ Rectangle {
                         visible: backend.previewEmpty
                         text: qsTr("No ink left — move the slider toward Less.")
                         color: "#666"
-                        font.pixelSize: 12
+                        font.pixelSize: Math.round(12 * theme.textScale)
                     }
                 }
             }
@@ -161,12 +161,12 @@ Rectangle {
                 Layout.topMargin: 18
                 text: qsTr("Paper threshold")
                 color: "#b8b8bc"
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * theme.textScale)
             }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: 12 }
+                Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: Math.round(12 * theme.textScale) }
                 Slider {
                     id: threshold
                     Layout.fillWidth: true
@@ -175,7 +175,7 @@ Rectangle {
                     value: 0.25
                     onMoved: backend.setPreviewThreshold(value)
                 }
-                Label { text: qsTr("More"); color: "#8e8e93"; font.pixelSize: 12 }
+                Label { text: qsTr("More"); color: "#8e8e93"; font.pixelSize: Math.round(12 * theme.textScale) }
             }
 
             TextField {
@@ -201,7 +201,9 @@ Rectangle {
                 visible: dialog.error !== "" || dialog.replacing
                 text: dialog.error !== "" ? dialog.error : qsTr("This replaces the saved signature “%1”.").arg(nameField.text.trim())
                 color: dialog.error !== "" ? dialog.accent : "#b8b8bc"
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * theme.textScale)
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
             }
 
             // The digital seal is optional and starts off: most people only
@@ -215,13 +217,13 @@ Rectangle {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Label { Layout.fillWidth: true; text: qsTr("Digital seal"); color: "white"; font.pixelSize: 13 }
+                    Label { Layout.fillWidth: true; text: qsTr("Digital seal"); color: "white"; font.pixelSize: Math.round(13 * theme.textScale) }
                     Label {
                         Layout.fillWidth: true
                         visible: dialog.certId !== ""
                         text: qsTr("Saved copies are sealed, so any later change shows. Self-signed: it proves the file wasn't altered, not who signed it.")
                         color: "#8e8e93"
-                        font.pixelSize: 12
+                        font.pixelSize: Math.round(12 * theme.textScale)
                         wrapMode: Text.Wrap
                     }
                 }
@@ -267,7 +269,7 @@ Rectangle {
                 visible: dialog.importError !== ""
                 text: dialog.importError
                 color: dialog.accent
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * theme.textScale)
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
@@ -339,13 +341,13 @@ Rectangle {
                 anchors.margins: 24
                 spacing: 0
 
-                Label { text: qsTr("Certificate password"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                Label { text: qsTr("Certificate password"); color: "white"; font.pixelSize: Math.round(17 * theme.textScale); font.weight: Font.DemiBold }
                 Label {
                     Layout.topMargin: 4
                     Layout.bottomMargin: 18
                     text: qsTr("The certificate file is protected. Its password is asked once for the import and never stored.")
                     color: "#b8b8bc"
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * theme.textScale)
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                 }
@@ -365,7 +367,7 @@ Rectangle {
                     visible: passwordDialog.error !== ""
                     text: passwordDialog.error
                     color: dialog.accent
-                    font.pixelSize: 12
+                    font.pixelSize: Math.round(12 * theme.textScale)
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                 }

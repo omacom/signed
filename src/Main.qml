@@ -17,6 +17,9 @@ ApplicationWindow {
     Material.theme: Material.Dark
     Material.accent: theme.accent
     Material.roundedScale: theme.radius
+    // Omarchy's font, at the size Material gives controls, scaled with Omarchy's text size.
+    font.family: theme.fontFamily
+    font.pixelSize: Math.round(14 * theme.textScale)
 
     readonly property color accent: theme.accent
     readonly property color accentForeground: theme.accentForeground
@@ -305,7 +308,7 @@ ApplicationWindow {
             Label {
                 text: backend.hasDocument ? backend.fileName : "Signed"
                 color: "white"
-                font.pixelSize: 14
+                font.pixelSize: Math.round(14 * theme.textScale)
                 font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
                 Layout.maximumWidth: topBar.width - tools.width - 80
@@ -424,7 +427,7 @@ ApplicationWindow {
                     anchors.topMargin: 6
                     text: win.number(thumb.index + 1)
                     color: "#8e8e93"
-                    font.pixelSize: 11
+                    font.pixelSize: Math.round(11 * theme.textScale)
                 }
                 TapHandler { onTapped: win.goToPage(thumb.index) }
             }
@@ -522,14 +525,14 @@ ApplicationWindow {
             Layout.alignment: Qt.AlignHCenter
             text: qsTr("Open a PDF to sign")
             color: "white"
-            font.pixelSize: 20
+            font.pixelSize: Math.round(20 * theme.textScale)
             font.weight: Font.DemiBold
         }
         Label {
             Layout.alignment: Qt.AlignHCenter
             text: qsTr("or drop one on the window")
             color: "#b8b8bc"
-            font.pixelSize: 14
+            font.pixelSize: Math.round(14 * theme.textScale)
         }
         BarButton {
             Layout.alignment: Qt.AlignHCenter
@@ -544,6 +547,8 @@ ApplicationWindow {
     }
 
     // --- status line ---
+    // Its text keeps its size at any Omarchy text size, as the bar buttons do: the
+    // page line and a notice share one fixed row that neither wraps nor elides.
     Rectangle {
         id: statusBar
         anchors.bottom: parent.bottom
@@ -670,6 +675,8 @@ ApplicationWindow {
             anchors.centerIn: parent
             width: helpLayout.implicitWidth + 64
             height: helpLayout.implicitHeight + 56
+            // Shrunk to fit when a large Omarchy text size makes it bigger than the window.
+            scale: Math.min(1, (parent.width - 32) / width, (parent.height - 32) / height)
             radius: theme.radius
             color: "#1c1c1e"
 
@@ -678,7 +685,7 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 spacing: 16
 
-                Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: Math.round(17 * theme.textScale); font.weight: Font.DemiBold }
 
                 GridLayout {
                     columns: 4
@@ -706,8 +713,7 @@ ApplicationWindow {
                                 Layout.leftMargin: index === 2 ? 24 : 0
                                 text: modelData[index]
                                 color: index % 2 === 0 ? win.accent : "#d6d6da"
-                                font.pixelSize: 13
-                                font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+                                font.pixelSize: Math.round(13 * theme.textScale)
                             }
                         }
                     }
