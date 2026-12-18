@@ -13,7 +13,7 @@ Popup {
     signal deleteRequested(string name)
     signal addRequested()
 
-    width: 340
+    implicitWidth: 340
     padding: 8
     modal: false
     focus: true

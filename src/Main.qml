@@ -308,7 +308,7 @@ ApplicationWindow {
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
-                Layout.maximumWidth: topBar.width - tools.width - 60
+                Layout.maximumWidth: Math.max(0, topBar.width - tools.width - 60)
             }
             Rectangle {
                 visible: backend.dirty
@@ -323,7 +323,7 @@ ApplicationWindow {
                 id: tools
                 spacing: 8
                 visible: backend.hasDocument
-                // Icons only once the labels would leave the file name under ~100px.
+                // Switch to icons before the full labels crowd the file name.
                 readonly property bool compact: signatureButton.fullWidth + textButton.fullWidth + dateButton.fullWidth
                                                 + saveButton.fullWidth + 1 + 4 * spacing > topBar.width - 124
 
@@ -647,6 +647,7 @@ ApplicationWindow {
     SignatureMenu {
         id: signatureMenu
         parent: signatureButton
+        margins: backend.hasDocument && tools.compact ? 0 : -1
         x: signatureButton.width - width
         y: signatureButton.height + 8
         accent: win.accent
