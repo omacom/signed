@@ -115,6 +115,69 @@ class CliTests(unittest.TestCase):
         self.add_signature()
         self.assertEqual(width(), 108)
 
+    def bind_certificate(self):
+        self.add_signature()
+        settings = self.root / 'config/signed/signed.conf'
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text('[signatureKey]\nAlex%20Morgan=test-key\n')
+        return json.dumps({'signature': 'Alex Morgan', 'page': 1, 'x': 10, 'y': 10})
+
+    def create_certificate(self):
+        database = self.root / 'data/signed/certificates'
+        database.mkdir()
+        noise = self.root / 'noise'
+        noise.write_bytes(os.urandom(64))
+        certutil = ['certutil', '-d', f'sql:{database}']
+        subprocess.run([*certutil, '-N', '--empty-password'], env=self.env, check=True)
+        subprocess.run([*certutil, '-S', '-n', 'test-key', '-x', '-t', 'CT,,', '-m', '1',
+                        '-s', 'CN=Alex Morgan', '-k', 'rsa', '-g', '2048', '-Z', 'SHA256',
+                        '--keyUsage', 'digitalSignature,nonRepudiation', '-z', noise],
+                       env=self.env, check=True, capture_output=True)
+        return database
+
+    def test_sign_seals_once_per_certificate(self):
+        item = self.bind_certificate()
+        database = self.create_certificate()
+        second = json.dumps(dict(json.loads(item), page=2))
+        result = self.json('sign', self.pdf, 'out.pdf', '--item', item, '--item', second)
+        self.assertEqual(len(result['items']), 2)
+        report = subprocess.run(['pdfsig', '-nssdir', database, result['output']], check=True,
+                                env=dict(self.env, LC_ALL='C'), capture_output=True, text=True).stdout
+        self.assertEqual(report.count('Signature #'), 1, report)
+        self.assertIn('Signature is Valid', report)
+
+    def test_missing_certificate_does_not_publish_a_copy(self):
+        item = self.bind_certificate()
+        out = self.root / 'out.pdf'
+        args = ('sign', self.pdf, out, '--item', item, '--json')
+        failure = self.signed(*args, code=1)
+        self.assertIn('certificate', failure.stderr.lower())
+        self.assertFalse(failure.stdout)
+        self.assertFalse(out.exists())
+        out.write_bytes(b'previous copy')
+        self.signed(*args, '--force', code=1)
+        self.assertEqual(out.read_bytes(), b'previous copy')
+
+    def test_later_certificate_failure_does_not_publish_a_partial_copy(self):
+        first = self.bind_certificate()
+        self.create_certificate()
+        self.add_signature('Second')
+        # The CLI seals in key order, so test-key succeeds before z-missing fails.
+        with (self.root / 'config/signed/signed.conf').open('a') as settings:
+            settings.write('Second=z-missing\n')
+        second = json.dumps({'signature': 'Second', 'page': 2, 'x': 10, 'y': 10})
+        out = self.root / 'out.pdf'
+        args = ('sign', self.pdf, out, '--item', first, '--item', second, '--json')
+        failure = self.signed(*args, code=1)
+        self.assertIn('z-missing', failure.stderr)
+        self.assertFalse(out.exists())
+
+        self.signed('sign', self.pdf, out, '--item', first)
+        previous = out.read_bytes()
+        failure = self.signed(*args, '--force', code=1)
+        self.assertIn('z-missing', failure.stderr)
+        self.assertEqual(out.read_bytes(), previous)
+
     def test_removing_a_signature_forgets_its_certificate(self):
         # A signature added again under the same name must not seal with the old one's certificate.
         self.add_signature()

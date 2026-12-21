@@ -9,14 +9,18 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QSaveFile>
+#include <QSet>
 #include <QSettings>
+#include <QTemporaryDir>
 #include <cstdio>
+#include <optional>
 
 #include <poppler-qt6.h>
 
 #include "backend.h"
 #include "items.h"
 #include "signatures.h"
+#include "signer.h"
 #include "stamper.h"
 
 namespace {
@@ -443,7 +447,7 @@ QString readPlacement(const QJsonValue &value, int index, const QList<QSizeF> &s
 
 int sign(const QStringList &arguments) {
     Command command("sign", "Write a signed copy of a PDF with signatures, text, and dates placed on it. "
-                            "See signed help items for the item format.",
+                            "Each attached certificate seals the copy once. See signed help items for the item format.",
                     "pdf", "PDF to sign; it is never changed");
     command.parser.addPositionalArgument("output", "Where to write the signed copy", "<output>");
     command.parser.addOption({"items", "JSON file with the items to place, or - for standard input", "file"});
@@ -511,13 +515,43 @@ int sign(const QStringList &arguments) {
     }
 
     QList<Stamp> stamps;
-    for (const Placement &placement : placements)
+    QSet<QString> keys;
+    for (const Placement &placement : placements) {
         stamps << placement.stamp;
-    const Stamper::Result result = Stamper::stamp(source, target, stamps);
+        if (placement.kind == "signature") {
+            const QString key = settings.value("signatureKey/" + placement.name).toString();
+            if (!key.isEmpty())
+                keys.insert(key);
+        }
+    }
+
+    // Keep an unsigned or partly sealed copy away from the destination,
+    // including when --force would replace an earlier signed copy.
+    std::optional<QTemporaryDir> staging;
+    QString path = target;
+    if (!keys.isEmpty()) {
+        staging.emplace(QFileInfo(target).absoluteDir().filePath(".signed-XXXXXX"));
+        if (!staging->isValid())
+            return fail("Can't prepare " + target + ": " + staging->errorString());
+        path = staging->filePath("copy.pdf");
+    }
+    const Stamper::Result result = Stamper::stamp(source, path, stamps);
     if (!result.error.isEmpty())
         return fail("Couldn't sign: " + result.error);
     if (!result.warning.isEmpty())
         print(stderr, result.warning);
+
+    if (staging) {
+        QStringList ids = keys.values();
+        ids.sort();
+        for (const QString &id : ids) {
+            const Signer::Result seal = Signer::sign(path, id);
+            if (!seal.ok)
+                return fail("Couldn't seal with certificate " + id + ": " + seal.error);
+        }
+        if (std::rename(QFile::encodeName(path).constData(), QFile::encodeName(target).constData()) != 0)
+            return fail("Couldn't save " + target + ".");
+    }
 
     QJsonArray placed;
     for (const Placement &placement : placements) {

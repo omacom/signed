@@ -21,6 +21,9 @@ Only place a signature when the person asked you to sign with it, on the
 document they named. If you're unsure which saved signature to use, which
 blanks they want filled, or what to write in them, ask instead of guessing.
 
+A saved signature with an attached certificate also digitally seals the PDF.
+If sealing fails, the command leaves any previous output in place.
+
 ## Workflow
 
 1. `signed signatures` lists the saved signatures by name. If the one needed is
