@@ -122,8 +122,7 @@ class CliTests(unittest.TestCase):
         settings.write_text('[signatureKey]\nAlex%20Morgan=test-key\n')
         return json.dumps({'signature': 'Alex Morgan', 'page': 1, 'x': 10, 'y': 10})
 
-    def test_sign_seals_once_per_certificate(self):
-        item = self.bind_certificate()
+    def create_certificate(self):
         database = self.root / 'data/signed/certificates'
         database.mkdir()
         noise = self.root / 'noise'
@@ -134,6 +133,11 @@ class CliTests(unittest.TestCase):
                         '-s', 'CN=Alex Morgan', '-k', 'rsa', '-g', '2048', '-Z', 'SHA256',
                         '--keyUsage', 'digitalSignature,nonRepudiation', '-z', noise],
                        env=self.env, check=True, capture_output=True)
+        return database
+
+    def test_sign_seals_once_per_certificate(self):
+        item = self.bind_certificate()
+        database = self.create_certificate()
         second = json.dumps(dict(json.loads(item), page=2))
         result = self.json('sign', self.pdf, 'out.pdf', '--item', item, '--item', second)
         self.assertEqual(len(result['items']), 2)
@@ -153,6 +157,26 @@ class CliTests(unittest.TestCase):
         out.write_bytes(b'previous copy')
         self.signed(*args, '--force', code=1)
         self.assertEqual(out.read_bytes(), b'previous copy')
+
+    def test_later_certificate_failure_does_not_publish_a_partial_copy(self):
+        first = self.bind_certificate()
+        self.create_certificate()
+        self.add_signature('Second')
+        # The CLI seals in key order, so test-key succeeds before z-missing fails.
+        with (self.root / 'config/signed/signed.conf').open('a') as settings:
+            settings.write('Second=z-missing\n')
+        second = json.dumps({'signature': 'Second', 'page': 2, 'x': 10, 'y': 10})
+        out = self.root / 'out.pdf'
+        args = ('sign', self.pdf, out, '--item', first, '--item', second, '--json')
+        failure = self.signed(*args, code=1)
+        self.assertIn('z-missing', failure.stderr)
+        self.assertFalse(out.exists())
+
+        self.signed('sign', self.pdf, out, '--item', first)
+        previous = out.read_bytes()
+        failure = self.signed(*args, '--force', code=1)
+        self.assertIn('z-missing', failure.stderr)
+        self.assertEqual(out.read_bytes(), previous)
 
     def test_removing_a_signature_forgets_its_certificate(self):
         # A signature added again under the same name must not seal with the old one's certificate.
