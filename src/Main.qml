@@ -634,9 +634,11 @@ ApplicationWindow {
 
     SignatureMenu {
         id: signatureMenu
-        parent: signatureButton
-        x: signatureButton.width - width
-        y: signatureButton.height + 8
+        parent: backend.hasDocument ? signatureButton : win.contentItem
+        x: backend.hasDocument ? signatureButton.width - width
+                               : Math.round((win.width - width) / 2)
+        y: backend.hasDocument ? signatureButton.height + 8
+                               : Math.round((win.height - height) / 2)
         accent: win.accent
         onPicked: (name) => win.placeSignature(name, win.pendingPoint)
         onAddRequested: {
