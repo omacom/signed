@@ -158,6 +158,20 @@ QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const
     return order;
 }
 
+// A signed copy is readable by whoever could read the original, so a private
+// contract stays private. It's always the owner's to change, and never
+// executable, which every file on some drives is.
+QFileDevice::Permissions copyPermissions(const QString &source, const QString &copy) {
+    const QFileInfo original(source);
+    QFileDevice::Permissions permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+    if (original.permission(QFileDevice::ReadOther))
+        permissions |= QFileDevice::ReadGroup | QFileDevice::ReadOther;
+    // The copy may have another group than the original was shared with.
+    else if (original.permission(QFileDevice::ReadGroup) && original.groupId() == QFileInfo(copy).groupId())
+        permissions |= QFileDevice::ReadGroup;
+    return permissions;
+}
+
 }
 
 namespace Stamper {
@@ -249,13 +263,13 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         return {describe(e), {}};
     }
 
+    QFile::setPermissions(output.fileName(), copyPermissions(source, output.fileName()));
+
     if (std::rename(QFile::encodeName(output.fileName()).constData(), QFile::encodeName(target).constData()) != 0) {
         QFile::remove(output.fileName());
         return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
     }
     output.setAutoRemove(false);
-    QFile(target).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ReadGroup | QFileDevice::ReadOther);
     return result;
 }
 

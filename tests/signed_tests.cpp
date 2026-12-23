@@ -20,6 +20,8 @@
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
+#include <sys/stat.h>
+
 #include "backend.h"
 #include "items.h"
 #include "signatures.h"
@@ -642,6 +644,24 @@ private slots:
             }
         }
         QVERIFY(found);
+    }
+
+    void aSignedCopyIsAsPrivateAsTheOriginal() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("contract.pdf"), target = dir.filePath("signed.pdf");
+        writeBasePdf(source, 1);
+        const auto mode = [](const QString &path) {
+            struct stat info;
+            return ::stat(QFile::encodeName(path).constData(), &info) == 0 ? int(info.st_mode & 07777) : -1;
+        };
+        // What the original has, and what its signed copy gets.
+        const QList<std::pair<int, int>> modes{{0600, 0600}, {0640, 0640}, {0644, 0644}, {0400, 0600}, {0777, 0644}};
+        for (const auto &[original, copy] : modes) {
+            QVERIFY(::chmod(QFile::encodeName(source).constData(), original) == 0);
+            QVERIFY(Stamper::stamp(source, target, {}).error.isEmpty());
+            QCOMPARE(mode(target), copy);
+            QCOMPARE(mode(source), original);
+        }
     }
 
     void stampingTwiceStartsFromTheOriginal() {
