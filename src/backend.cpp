@@ -125,6 +125,7 @@ bool Backend::openUrl(const QUrl &url) {
     m_items.clear();
     m_items.setPageSizes(sizes);
     m_savedItems.clear();
+    m_signatureNames.clear();
     m_settings->setValue("folder", QFileInfo(m_path).absolutePath());
     setNotice({});
     emit documentChanged();
