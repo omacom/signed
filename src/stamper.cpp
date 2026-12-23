@@ -239,7 +239,9 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
             page.addPageContents(QPDFObjectHandle::newStream(&pdf, content.toStdString()), false);
         }
 
-        QPDFWriter writer(pdf, QFile::encodeName(output.fileName()).constData());
+        // QPDFWriter keeps the pointer and reads the name again in write().
+        const QByteArray outputName = QFile::encodeName(output.fileName());
+        QPDFWriter writer(pdf, outputName.constData());
         writer.write();
 
         if (pdf.anyWarnings())

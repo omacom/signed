@@ -57,7 +57,8 @@ void editPdf(const QString &path, const std::function<void(QPDF &, std::vector<Q
     auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
     edit(pdf, pages);
     const QString out = path + ".tmp";
-    QPDFWriter writer(pdf, QFile::encodeName(out).constData());
+    const QByteArray outName = QFile::encodeName(out); // the writer keeps the pointer
+    QPDFWriter writer(pdf, outName.constData());
     writer.write();
     QFile::remove(path);
     QFile::rename(out, path);
@@ -953,7 +954,8 @@ private slots:
         {
             QPDF pdf;
             pdf.processFile(QFile::encodeName(plain).constData());
-            QPDFWriter writer(pdf, QFile::encodeName(locked).constData());
+            const QByteArray name = QFile::encodeName(locked); // the writer keeps the pointer
+            QPDFWriter writer(pdf, name.constData());
             writer.setR6EncryptionParameters("secret", "owner", true, true, true, true, true, true,
                                              qpdf_r3p_full, true);
             writer.write();
