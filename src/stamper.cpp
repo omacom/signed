@@ -163,12 +163,15 @@ QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const
 // executable, which every file on some drives is.
 QFileDevice::Permissions copyPermissions(const QString &source, const QString &copy) {
     const QFileInfo original(source);
+    const bool group = original.permission(QFileDevice::ReadGroup), others = original.permission(QFileDevice::ReadOther);
     QFileDevice::Permissions permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
-    if (original.permission(QFileDevice::ReadOther))
-        permissions |= QFileDevice::ReadGroup | QFileDevice::ReadOther;
-    // The copy may have another group than the original was shared with.
-    else if (original.permission(QFileDevice::ReadGroup) && original.groupId() == QFileInfo(copy).groupId())
+    // In another group than the original's, the copy can't tell that group
+    // from anyone else, so it's shared only if the original was with everyone.
+    const bool sameGroup = original.groupId() == QFileInfo(copy).groupId();
+    if (group && (sameGroup || others))
         permissions |= QFileDevice::ReadGroup;
+    if (others && (sameGroup || group))
+        permissions |= QFileDevice::ReadOther;
     return permissions;
 }
 

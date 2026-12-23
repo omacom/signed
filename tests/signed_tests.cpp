@@ -21,6 +21,7 @@
 #include <qpdf/QPDFWriter.hh>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "backend.h"
 #include "items.h"
@@ -655,13 +656,23 @@ private slots:
             return ::stat(QFile::encodeName(path).constData(), &info) == 0 ? int(info.st_mode & 07777) : -1;
         };
         // What the original has, and what its signed copy gets.
-        const QList<std::pair<int, int>> modes{{0600, 0600}, {0640, 0640}, {0644, 0644}, {0400, 0600}, {0777, 0644}};
-        for (const auto &[original, copy] : modes) {
-            QVERIFY(::chmod(QFile::encodeName(source).constData(), original) == 0);
-            QVERIFY(Stamper::stamp(source, target, {}).error.isEmpty());
-            QCOMPARE(mode(target), copy);
-            QCOMPARE(mode(source), original);
-        }
+        const auto check = [&](const QList<std::pair<int, int>> &modes) {
+            for (const auto &[original, copy] : modes) {
+                QVERIFY(::chmod(QFile::encodeName(source).constData(), original) == 0);
+                QVERIFY(Stamper::stamp(source, target, {}).error.isEmpty());
+                QCOMPARE(mode(target), copy);
+                QCOMPARE(mode(source), original);
+            }
+        };
+        check({{0600, 0600}, {0640, 0640}, {0644, 0644}, {0604, 0604}, {0400, 0600}, {0777, 0644}});
+
+        // The copy gets another group than the one the original is shared with.
+        QList<gid_t> groups(::getgroups(0, nullptr));
+        QVERIFY(::getgroups(groups.size(), groups.data()) >= 0);
+        groups.removeAll(::getegid());
+        if (groups.isEmpty() || ::chown(QFile::encodeName(source).constData(), uid_t(-1), groups.first()) != 0)
+            QSKIP("Needs a second group to share a file with");
+        check({{0600, 0600}, {0640, 0600}, {0644, 0644}, {0604, 0600}});
     }
 
     void stampingTwiceStartsFromTheOriginal() {
