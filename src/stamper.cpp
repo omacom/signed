@@ -158,6 +158,23 @@ QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const
     return order;
 }
 
+// A signed copy is readable by whoever could read the original, so a private
+// contract stays private. It's always the owner's to change, and never
+// executable, which every file on some drives is.
+QFileDevice::Permissions copyPermissions(const QString &source, const QString &copy) {
+    const QFileInfo original(source);
+    const bool group = original.permission(QFileDevice::ReadGroup), others = original.permission(QFileDevice::ReadOther);
+    QFileDevice::Permissions permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+    // In another group than the original's, the copy can't tell that group
+    // from anyone else, so it's shared only if the original was with everyone.
+    const bool sameGroup = original.groupId() == QFileInfo(copy).groupId();
+    if (group && (sameGroup || others))
+        permissions |= QFileDevice::ReadGroup;
+    if (others && (sameGroup || group))
+        permissions |= QFileDevice::ReadOther;
+    return permissions;
+}
+
 }
 
 namespace Stamper {
@@ -189,6 +206,8 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
     QTemporaryFile output(targetInfo.absoluteDir().filePath(QStringLiteral(".%1.XXXXXX").arg(targetInfo.fileName())));
     if (!output.open())
         return {tr("Can't write to %1.").arg(targetInfo.absolutePath()), {}};
+    if (!output.setPermissions(copyPermissions(source, output.fileName())))
+        return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
     output.close();
 
     try {
@@ -254,8 +273,6 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
     }
     output.setAutoRemove(false);
-    QFile(target).setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
-                                 QFileDevice::ReadGroup | QFileDevice::ReadOther);
     return result;
 }
 
