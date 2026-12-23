@@ -206,6 +206,8 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
     QTemporaryFile output(targetInfo.absoluteDir().filePath(QStringLiteral(".%1.XXXXXX").arg(targetInfo.fileName())));
     if (!output.open())
         return {tr("Can't write to %1.").arg(targetInfo.absolutePath()), {}};
+    if (!output.setPermissions(copyPermissions(source, output.fileName())))
+        return {tr("Could not save %1.").arg(targetInfo.fileName()), {}};
     output.close();
 
     try {
@@ -265,8 +267,6 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         QFile::remove(output.fileName());
         return {describe(e), {}};
     }
-
-    QFile::setPermissions(output.fileName(), copyPermissions(source, output.fileName()));
 
     if (std::rename(QFile::encodeName(output.fileName()).constData(), QFile::encodeName(target).constData()) != 0) {
         QFile::remove(output.fileName());
