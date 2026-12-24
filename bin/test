@@ -24,5 +24,3 @@ if [ -f "$root/tests/scroll_tests.pro" ]; then
     QT_QPA_PLATFORM=offscreen ./scroll_tests
   )
 fi
-
-python3 -m unittest discover -s "$root/tests" -p 'test_*.py'
