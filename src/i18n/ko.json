@@ -22,6 +22,7 @@
   "Can't sign %1: %2": "%1에 서명할 수 없습니다: %2",
   "Can't write to %1.": "%1에 쓸 수 없습니다.",
   "Cancel": "취소",
+  "Center on the page": "페이지 가운데에 배치",
   "Certificate password": "인증서 암호",
   "Certificates": "인증서",
   "Choose": "선택",

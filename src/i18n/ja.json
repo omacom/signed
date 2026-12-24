@@ -22,6 +22,7 @@
   "Can't sign %1: %2": "%1 に署名できません：%2",
   "Can't write to %1.": "%1 に書き込めません。",
   "Cancel": "キャンセル",
+  "Center on the page": "ページの中央に配置",
   "Certificate password": "証明書のパスワード",
   "Certificates": "証明書",
   "Choose": "選択",
