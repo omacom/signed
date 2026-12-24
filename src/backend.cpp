@@ -107,11 +107,12 @@ bool Backend::openPath(const QString &path, const QString &password) {
     }
     if (document->isLocked()) {
         const QByteArray encoded = password.toUtf8();
-        if (password.isEmpty() || !document->unlock(encoded, encoded)) {
+        // unlock() returns true while the document is still locked.
+        if (password.isEmpty() || document->unlock(encoded, encoded)) {
             m_pendingPath = path;
             setNotice(password.isEmpty()
-                ? tr("%1 needs a password.").arg(name)
-                : tr("That password did not open %1.").arg(name));
+                ? tr("%1 is password protected.").arg(name)
+                : tr("That password didn't open the file."));
             emit passwordRequired();
             return false;
         }

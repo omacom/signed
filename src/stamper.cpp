@@ -95,7 +95,7 @@ QList<Geometry> readGeometry(QPDF &pdf) {
     return result;
 }
 
-void openPdf(QPDF &pdf, const QString &path, const QString &password) {
+void openPdf(QPDF &pdf, const QString &path, const QString &password = {}) {
     pdf.setSuppressWarnings(true);
     const QByteArray encoded = password.toUtf8();
     pdf.processFile(QFile::encodeName(path).constData(),
@@ -243,6 +243,8 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         }
 
         QPDFWriter writer(pdf, QFile::encodeName(output.fileName()).constData());
+        // An opened password-protected PDF is saved without its password.
+        writer.setPreserveEncryption(false);
         writer.write();
 
         if (pdf.anyWarnings())

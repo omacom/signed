@@ -945,7 +945,7 @@ private slots:
         QVERIFY(!backend.notice().isEmpty());
     }
 
-    void passwordProtectedPdfsAreRefused() {
+    void passwordProtectedPdfsOpenWithThePassword() {
         QTemporaryDir dir;
         const QString plain = dir.filePath("plain.pdf");
         const QString locked = dir.filePath("locked.pdf");
@@ -964,6 +964,18 @@ private slots:
         QVERIFY(!backend.openUrl(QUrl::fromLocalFile(locked)));
         QVERIFY(backend.notice().contains("password"));
         QVERIFY(!backend.hasDocument());
+
+        QVERIFY(!backend.openWithPassword("wrong"));
+        QVERIFY(!backend.hasDocument());
+        QVERIFY(backend.openWithPassword("secret"));
+        QVERIFY(backend.hasDocument());
+
+        const QString copy = dir.filePath("signed.pdf");
+        backend.placeText(0, 100, 100, "Signed");
+        QVERIFY2(backend.saveTo(copy), qPrintable(backend.notice()));
+        QPDF saved;
+        saved.processFile(QFile::encodeName(copy).constData());
+        QVERIFY(!saved.isEncrypted());
     }
 
     void todayHasTheFullYear() {
