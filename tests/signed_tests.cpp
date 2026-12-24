@@ -824,6 +824,22 @@ private slots:
         QVERIFY(std::abs(items.items().at(row).size().height() - small.height() * 4) < 0.01);
     }
 
+    void centeringUsesTheItemsOwnPage() {
+        ItemModel items;
+        items.setPageSizes({QSizeF(612, 792), QSizeF(842, 595)});
+        const int row = items.addText(1, 10, 10, "Hi", 12);
+        const QSizeF size = items.items().at(row).size();
+        items.center(row);
+        QCOMPARE(items.items().at(row).x, (842 - size.width()) / 2.0);
+        QCOMPARE(items.items().at(row).y, (595 - size.height()) / 2.0);
+        items.center(row);
+        items.undo();
+        QCOMPARE(items.items().at(row).x, 10.0);
+        QCOMPARE(items.items().at(row).y, 10.0);
+        items.redo();
+        QCOMPARE(items.items().at(row).x, (842 - size.width()) / 2.0);
+    }
+
     void dragsAreOneUndoStep() {
         ItemModel items;
         items.setPageSizes({QSizeF(612, 792)});
