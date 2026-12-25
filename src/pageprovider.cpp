@@ -42,12 +42,16 @@ private:
         // a page is rendered again after another page of the same document has
         // been. Loading only parses the xref, a millisecond or two.
         std::unique_ptr<Poppler::Document> document = Poppler::Document::load(path);
-        if (!document || m_page < 0 || m_page >= document->numPages())
+        if (!document)
             return;
+        // A locked document reports no pages, so unlock before counting them.
         if (document->isLocked()) {
             const QByteArray encoded = password.toUtf8();
-            document->unlock(encoded, encoded);
+            if (document->unlock(encoded, encoded))
+                return;
         }
+        if (m_page < 0 || m_page >= document->numPages())
+            return;
         document->setRenderHint(Poppler::Document::Antialiasing);
         document->setRenderHint(Poppler::Document::TextAntialiasing);
         std::unique_ptr<Poppler::Page> page = document->page(m_page);
