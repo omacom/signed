@@ -635,6 +635,9 @@ ApplicationWindow {
     SignatureMenu {
         id: signatureMenu
         parent: backend.hasDocument ? signatureButton : win.contentItem
+        // With no PDF the parent is the whole window, so only the outside of the menu can dismiss it.
+        closePolicy: Popup.CloseOnEscape
+                     | (backend.hasDocument ? Popup.CloseOnPressOutsideParent : Popup.CloseOnPressOutside)
         x: backend.hasDocument ? signatureButton.width - width
                                : Math.round((win.width - width) / 2)
         y: backend.hasDocument ? signatureButton.height + 8
