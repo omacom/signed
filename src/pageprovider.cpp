@@ -29,18 +29,28 @@ public:
 private:
     void render() {
         QString path;
+        QString password;
         {
             QMutexLocker lock(&m_source->mutex);
             // A request for a document that has since been replaced isn't worth rendering.
             if (m_generation != m_source->generation)
                 return;
             path = m_source->path;
+            password = m_source->password;
         }
         // A fresh document for every render: poppler 26.08 hangs (or aborts) when
         // a page is rendered again after another page of the same document has
         // been. Loading only parses the xref, a millisecond or two.
         std::unique_ptr<Poppler::Document> document = Poppler::Document::load(path);
-        if (!document || m_page < 0 || m_page >= document->numPages())
+        if (!document)
+            return;
+        // A locked document reports no pages, so unlock before counting them.
+        if (document->isLocked()) {
+            const QByteArray encoded = password.toUtf8();
+            if (document->unlock(encoded, encoded))
+                return;
+        }
+        if (m_page < 0 || m_page >= document->numPages())
             return;
         document->setRenderHint(Poppler::Document::Antialiasing);
         document->setRenderHint(Poppler::Document::TextAntialiasing);
@@ -71,9 +81,10 @@ PageProvider::~PageProvider() {
     m_pool.waitForDone();
 }
 
-void PageProvider::setDocument(const QString &path, int generation) {
+void PageProvider::setDocument(const QString &path, int generation, const QString &password) {
     QMutexLocker lock(&m_source->mutex);
     m_source->path = path;
+    m_source->password = password;
     m_source->generation = generation;
 }
 

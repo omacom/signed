@@ -34,7 +34,7 @@ ApplicationWindow {
 
     // Single-key shortcuts must never fire while typing into a field.
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
-    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened
+    readonly property bool blocked: helpVisible || confirm.visible || addSignature.visible || signatureMenu.opened || passwordDialog.visible
     readonly property bool canEdit: backend.hasDocument && !typing && !blocked
     // get() returns a copy, so this reads the revision to pick up every change to it.
     readonly property var selectedItem: {
@@ -714,6 +714,54 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    Rectangle {
+        id: passwordDialog
+        visible: false
+        anchors.fill: parent
+        color: "#000000cc"
+        property string entry: ""
+        // Keeps clicks and scrolling off the document behind the prompt.
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: wheel => wheel.accepted = true }
+        function ask() {
+            entry = "";
+            visible = true;
+            field.forceActiveFocus();
+        }
+        function close() {
+            visible = false;
+            pageList.forceActiveFocus();
+        }
+        Column {
+            anchors.centerIn: parent
+            spacing: 12
+            width: 320
+            Text { text: qsTr("This PDF is password protected."); color: "white"; font.pixelSize: 16 }
+            TextField {
+                id: field
+                width: parent.width
+                echoMode: TextInput.Password
+                text: passwordDialog.entry
+                onTextChanged: passwordDialog.entry = text
+                onAccepted: passwordDialog.accept()
+                Keys.onEscapePressed: passwordDialog.close()
+            }
+            Row {
+                spacing: 8
+                Button { text: qsTr("Cancel"); onClicked: passwordDialog.close() }
+                Button { text: qsTr("Open"); onClicked: passwordDialog.accept() }
+            }
+        }
+        function accept() {
+            passwordDialog.close();
+            backend.openWithPassword(entry);
+        }
+    }
+
+    Connections {
+        target: backend
+        function onPasswordRequired() { passwordDialog.ask() }
     }
 
     Confirm {
