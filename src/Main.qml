@@ -729,6 +729,10 @@ ApplicationWindow {
             visible = true;
             field.forceActiveFocus();
         }
+        function close() {
+            visible = false;
+            pageList.forceActiveFocus();
+        }
         Column {
             anchors.centerIn: parent
             spacing: 12
@@ -741,16 +745,16 @@ ApplicationWindow {
                 text: passwordDialog.entry
                 onTextChanged: passwordDialog.entry = text
                 onAccepted: passwordDialog.accept()
-                Keys.onEscapePressed: passwordDialog.visible = false
+                Keys.onEscapePressed: passwordDialog.close()
             }
             Row {
                 spacing: 8
-                Button { text: qsTr("Cancel"); onClicked: passwordDialog.visible = false }
+                Button { text: qsTr("Cancel"); onClicked: passwordDialog.close() }
                 Button { text: qsTr("Open"); onClicked: passwordDialog.accept() }
             }
         }
         function accept() {
-            visible = false;
+            passwordDialog.close();
             backend.openWithPassword(entry);
         }
     }
