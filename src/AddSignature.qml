@@ -77,223 +77,256 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: 620
-        height: layout.implicitHeight + 48
+        width: Math.min(620, dialog.width - 24)
+        height: Math.min(layout.implicitHeight + 48, dialog.height - 24)
         radius: theme.radius
         color: "#1c1c1e"
 
-        ColumnLayout {
-            id: layout
+        // Scrolls where the window is too short for all of it.
+        Flickable {
             anchors.fill: parent
             anchors.margins: 24
-            spacing: 0
+            contentHeight: layout.implicitHeight
+            clip: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
 
-            Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
-            Label {
-                Layout.topMargin: 4
-                Layout.bottomMargin: 18
-                text: qsTr("Use a scan or a well-lit photo of your signature on white paper.")
-                color: "#b8b8bc"
-                font.pixelSize: 13
-            }
+            ColumnLayout {
+                id: layout
+                width: parent.width
+                spacing: 0
 
-            RowLayout {
-                spacing: 14
-                Layout.fillWidth: true
-
-                Rectangle {
+                Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                Label {
+                    Layout.topMargin: 4
+                    Layout.bottomMargin: 18
+                    text: qsTr("Use a scan or a well-lit photo of your signature on white paper.")
+                    color: "#b8b8bc"
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 170
-                    radius: Math.min(8, theme.radius)
-                    color: "#e9e4da"
-                    clip: true
-                    Image {
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        source: dialog.visible ? "image://preview/source/" + backend.previewRevision : ""
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
-                        mipmap: true
+                }
+
+                RowLayout {
+                    spacing: 14
+                    Layout.fillWidth: true
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: dialog.width < 480 ? 100 : 170
+                        radius: Math.min(8, theme.radius)
+                        color: "#e9e4da"
+                        clip: true
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            source: dialog.visible ? "image://preview/source/" + backend.previewRevision : ""
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            mipmap: true
+                        }
+                    }
+                    Label { text: "→"; color: "#8e8e93"; font.pixelSize: 20 }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: dialog.width < 480 ? 100 : 170
+                        radius: Math.min(8, theme.radius)
+                        clip: true
+                        color: "white"
+
+                        // A checkerboard shows what became transparent.
+                        Grid {
+                            anchors.fill: parent
+                            columns: Math.ceil(width / 8)
+                            Repeater {
+                                model: Math.ceil(parent.width / 8) * Math.ceil(parent.height / 8)
+                                Rectangle {
+                                    required property int index
+                                    width: 8
+                                    height: 8
+                                    readonly property int columns: Math.ceil(parent.width / 8)
+                                    color: (Math.floor(index / columns) + index % columns) % 2 ? "#eeeeee" : "white"
+                                }
+                            }
+                        }
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            source: dialog.visible && !backend.previewEmpty ? "image://preview/result/" + backend.previewRevision : ""
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                            mipmap: true
+                        }
+                        Label {
+                            anchors.centerIn: parent
+                            width: Math.min(implicitWidth, parent.width - 16)
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            visible: backend.previewEmpty
+                            text: qsTr("No ink left — move the slider toward Less.")
+                            color: "#666"
+                            font.pixelSize: 12
+                        }
                     }
                 }
-                Label { text: "→"; color: "#8e8e93"; font.pixelSize: 20 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 170
-                    radius: Math.min(8, theme.radius)
-                    clip: true
-                    color: "white"
 
-                    // A checkerboard shows what became transparent.
-                    Grid {
-                        anchors.fill: parent
-                        columns: Math.ceil(width / 8)
-                        Repeater {
-                            model: Math.ceil(parent.width / 8) * Math.ceil(parent.height / 8)
-                            Rectangle {
-                                required property int index
-                                width: 8
-                                height: 8
-                                readonly property int columns: Math.ceil(parent.width / 8)
-                                color: (Math.floor(index / columns) + index % columns) % 2 ? "#eeeeee" : "white"
+                Label {
+                    Layout.topMargin: 18
+                    text: qsTr("Paper threshold")
+                    color: "#b8b8bc"
+                    font.pixelSize: 12
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: 12 }
+                    Slider {
+                        id: threshold
+                        Layout.fillWidth: true
+                        from: 0.05
+                        to: 0.6
+                        value: 0.25
+                        onMoved: backend.setPreviewThreshold(value)
+                    }
+                    Label { text: qsTr("More"); color: "#8e8e93"; font.pixelSize: 12 }
+                }
+
+                TextField {
+                    id: nameField
+                    Layout.fillWidth: true
+                    Layout.topMargin: 10
+                    placeholderText: qsTr("Name")
+                    Material.roundedScale: theme.radius
+                    onTextChanged: {
+                        dialog.error = "";
+                        // Typing a saved signature's name brings its seal along, until one is picked.
+                        if (!dialog.certChosen) {
+                            const key = backend.signatureKey(text.trim());
+                            dialog.selectCert(dialog.certs.some(cert => cert.id === key) ? key : "");
+                        }
+                    }
+                    onAccepted: dialog.save()
+                    Keys.onEscapePressed: dialog.close()
+                }
+
+                Label {
+                    Layout.topMargin: 4
+                    visible: dialog.error !== "" || dialog.replacing
+                    text: dialog.error !== "" ? dialog.error : qsTr("This replaces the saved signature “%1”.").arg(nameField.text.trim())
+                    color: dialog.error !== "" ? dialog.accent : "#b8b8bc"
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+
+                // The digital seal is optional and starts off: most people only
+                // need the picture on the page, and a self-signed certificate makes
+                // some PDF viewers warn whoever opens the copy.
+                GridLayout {
+                    id: sealRow
+                    Layout.topMargin: 14
+                    Layout.fillWidth: true
+                    columns: dialog.width < 480 ? 1 : 2
+                    columnSpacing: 12
+                    rowSpacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label { Layout.fillWidth: true; text: qsTr("Digital seal"); color: "white"; font.pixelSize: 13 }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: dialog.certId !== ""
+                            text: qsTr("Saved copies are sealed, so any later change shows. Self-signed: it proves the file wasn't altered, not who signed it.")
+                            color: "#8e8e93"
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    ComboBox {
+                        id: certBox
+                        Layout.preferredWidth: 250
+                        Layout.fillWidth: sealRow.columns === 1
+                        Material.roundedScale: theme.radius
+                        textRole: "label"
+                        valueRole: "id"
+                        model: dialog.certChoices
+                        // The same panel as the Signature menu.
+                        popup.background: Rectangle {
+                            color: "#1c1c1e"
+                            radius: theme.radius
+                            border.color: "#3a3a3c"
+                        }
+                        onActivated: {
+                            const id = currentValue;
+                            if (id === "import") {
+                                backend.importCertificate();
+                                dialog.selectCert(dialog.certId);  // stays put until the import lands
+                            } else {
+                                dialog.certChosen = true;
+                                dialog.certId = id;
                             }
                         }
                     }
-                    Image {
-                        anchors.fill: parent
-                        anchors.margins: 12
-                        source: dialog.visible && !backend.previewEmpty ? "image://preview/result/" + backend.previewRevision : ""
-                        fillMode: Image.PreserveAspectFit
-                        cache: false
-                        mipmap: true
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: backend.previewEmpty
-                        text: qsTr("No ink left — move the slider toward Less.")
-                        color: "#666"
-                        font.pixelSize: 12
-                    }
                 }
-            }
 
-            Label {
-                Layout.topMargin: 18
-                text: qsTr("Paper threshold")
-                color: "#b8b8bc"
-                font.pixelSize: 12
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: 12 }
-                Slider {
-                    id: threshold
+                TextField {
+                    id: orgField
+                    visible: dialog.certId === "new"
                     Layout.fillWidth: true
-                    from: 0.05
-                    to: 0.6
-                    value: 0.25
-                    onMoved: backend.setPreviewThreshold(value)
-                }
-                Label { text: qsTr("More"); color: "#8e8e93"; font.pixelSize: 12 }
-            }
-
-            TextField {
-                id: nameField
-                Layout.fillWidth: true
-                Layout.topMargin: 10
-                placeholderText: qsTr("Name")
-                Material.roundedScale: theme.radius
-                onTextChanged: {
-                    dialog.error = "";
-                    // Typing a saved signature's name brings its seal along, until one is picked.
-                    if (!dialog.certChosen) {
-                        const key = backend.signatureKey(text.trim());
-                        dialog.selectCert(dialog.certs.some(cert => cert.id === key) ? key : "");
-                    }
-                }
-                onAccepted: dialog.save()
-                Keys.onEscapePressed: dialog.close()
-            }
-
-            Label {
-                Layout.topMargin: 4
-                visible: dialog.error !== "" || dialog.replacing
-                text: dialog.error !== "" ? dialog.error : qsTr("This replaces the saved signature “%1”.").arg(nameField.text.trim())
-                color: dialog.error !== "" ? dialog.accent : "#b8b8bc"
-                font.pixelSize: 12
-            }
-
-            // The digital seal is optional and starts off: most people only
-            // need the picture on the page, and a self-signed certificate makes
-            // some PDF viewers warn whoever opens the copy.
-            RowLayout {
-                Layout.topMargin: 14
-                Layout.fillWidth: true
-                spacing: 12
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label { Layout.fillWidth: true; text: qsTr("Digital seal"); color: "white"; font.pixelSize: 13 }
-                    Label {
-                        Layout.fillWidth: true
-                        visible: dialog.certId !== ""
-                        text: qsTr("Saved copies are sealed, so any later change shows. Self-signed: it proves the file wasn't altered, not who signed it.")
-                        color: "#8e8e93"
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
-                }
-                ComboBox {
-                    id: certBox
-                    Layout.preferredWidth: 250
+                    Layout.topMargin: 10
+                    placeholderText: qsTr("Organization on the certificate (optional)")
                     Material.roundedScale: theme.radius
-                    textRole: "label"
-                    valueRole: "id"
-                    model: dialog.certChoices
-                    // The same panel as the Signature menu.
-                    popup.background: Rectangle {
-                        color: "#1c1c1e"
-                        radius: theme.radius
-                        border.color: "#3a3a3c"
+                    onAccepted: dialog.save()
+                    Keys.onEscapePressed: dialog.close()
+                }
+
+                Label {
+                    Layout.topMargin: 4
+                    visible: dialog.importError !== ""
+                    text: dialog.importError
+                    color: dialog.accent
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+
+                // In a row, or the image button above the other two where that's too wide.
+                GridLayout {
+                    id: buttons
+                    readonly property bool stacked: chooseButton.implicitWidth + cancelButton.implicitWidth
+                                                    + saveButton.implicitWidth + 3 * columnSpacing > layout.width
+                    Layout.topMargin: 20
+                    Layout.fillWidth: true
+                    columns: stacked ? 2 : 4
+                    columnSpacing: 10
+                    rowSpacing: 10
+                    BarButton {
+                        id: chooseButton
+                        Layout.columnSpan: buttons.stacked ? 2 : 1
+                        Layout.fillWidth: buttons.stacked
+                        text: qsTr("Choose another image…")
+                        accent: dialog.accent
+                        onClicked: backend.chooseSignatureImage()
                     }
-                    onActivated: {
-                        const id = currentValue;
-                        if (id === "import") {
-                            backend.importCertificate();
-                            dialog.selectCert(dialog.certId);  // stays put until the import lands
-                        } else {
-                            dialog.certChosen = true;
-                            dialog.certId = id;
-                        }
+                    Item { visible: !buttons.stacked; Layout.fillWidth: true }
+                    BarButton {
+                        id: cancelButton
+                        Layout.fillWidth: buttons.stacked
+                        text: qsTr("Cancel")
+                        accent: dialog.accent
+                        onClicked: dialog.close()
                     }
-                }
-            }
-
-            TextField {
-                id: orgField
-                visible: dialog.certId === "new"
-                Layout.fillWidth: true
-                Layout.topMargin: 10
-                placeholderText: qsTr("Organization on the certificate (optional)")
-                Material.roundedScale: theme.radius
-                onAccepted: dialog.save()
-                Keys.onEscapePressed: dialog.close()
-            }
-
-            Label {
-                Layout.topMargin: 4
-                visible: dialog.importError !== ""
-                text: dialog.importError
-                color: dialog.accent
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-
-            RowLayout {
-                Layout.topMargin: 20
-                Layout.fillWidth: true
-                spacing: 10
-                BarButton {
-                    text: qsTr("Choose another image…")
-                    accent: dialog.accent
-                    onClicked: backend.chooseSignatureImage()
-                }
-                Item { Layout.fillWidth: true }
-                BarButton {
-                    text: qsTr("Cancel")
-                    accent: dialog.accent
-                    onClicked: dialog.close()
-                }
-                BarButton {
-                    text: dialog.replacing ? qsTr("Replace signature") : qsTr("Save signature")
-                    primary: true
-                    enabled: !backend.previewEmpty
-                    accent: dialog.accent
-                    accentForeground: dialog.accentForeground
-                    onClicked: dialog.save()
+                    BarButton {
+                        id: saveButton
+                        Layout.fillWidth: buttons.stacked
+                        text: dialog.replacing ? qsTr("Replace signature") : qsTr("Save signature")
+                        primary: true
+                        enabled: !backend.previewEmpty
+                        accent: dialog.accent
+                        accentForeground: dialog.accentForeground
+                        onClicked: dialog.save()
+                    }
                 }
             }
         }
@@ -328,7 +361,7 @@ Rectangle {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 420
+            width: Math.min(420, dialog.width - 24)
             height: pwLayout.implicitHeight + 48
             radius: theme.radius
             color: "#1c1c1e"

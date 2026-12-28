@@ -41,7 +41,7 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: Math.max(column.implicitWidth, 360) + 56
+        width: Math.min(Math.max(column.implicitWidth, 360) + 56, confirm.width - 24)
         height: column.implicitHeight + 48
         radius: theme.radius
         color: "#1c1c1e"
@@ -54,7 +54,7 @@ Rectangle {
             width: parent.width - 56
             spacing: 8
 
-            Label { text: confirm.title; color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold }
+            Label { width: parent.width; text: confirm.title; color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold; wrapMode: Text.WordWrap }
             Label {
                 width: parent.width
                 text: confirm.message

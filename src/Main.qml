@@ -567,10 +567,12 @@ ApplicationWindow {
         Rectangle { width: parent.width; height: 1; color: "black" }
 
         Label {
+            id: pageStatus
+            // Gives way to the hint where there's no room for both.
+            visible: backend.hasDocument && (hint.text === "" || implicitWidth + hint.implicitWidth + 74 <= parent.width)
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
-            visible: backend.hasDocument
             textFormat: Text.StyledText
             text: {
                 const items = backend.items.count;
@@ -594,6 +596,9 @@ ApplicationWindow {
             spacing: 14
 
             Label {
+                id: hint
+                width: Math.min(implicitWidth, win.width - 60)
+                elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
                 text: {
                     if (backend.notice !== "")
@@ -680,8 +685,11 @@ ApplicationWindow {
         MouseArea { anchors.fill: parent; onClicked: win.helpVisible = false }
 
         Rectangle {
+            id: helpCard
+            readonly property bool narrow: win.width < 640
+            readonly property int padding: narrow ? 20 : 32
             anchors.centerIn: parent
-            width: helpLayout.implicitWidth + 64
+            width: Math.min(helpLayout.implicitWidth + 2 * padding, win.width - 24)
             height: helpLayout.implicitHeight + 56
             radius: theme.radius
             color: "#1c1c1e"
@@ -689,12 +697,14 @@ ApplicationWindow {
             ColumnLayout {
                 id: helpLayout
                 anchors.centerIn: parent
+                width: parent.width - 2 * helpCard.padding
                 spacing: 16
 
                 Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
 
                 GridLayout {
-                    columns: 4
+                    Layout.fillWidth: true
+                    columns: helpCard.narrow ? 2 : 4
                     columnSpacing: 16
                     rowSpacing: 9
 
@@ -716,7 +726,9 @@ ApplicationWindow {
                             delegate: Label {
                                 required property int index
                                 Layout.alignment: index % 2 === 0 ? Qt.AlignRight : Qt.AlignLeft
-                                Layout.leftMargin: index === 2 ? 24 : 0
+                                Layout.leftMargin: index === 2 && !helpCard.narrow ? 24 : 0
+                                Layout.fillWidth: index % 2 === 1
+                                wrapMode: index % 2 === 1 ? Text.WordWrap : Text.NoWrap
                                 text: modelData[index]
                                 color: index % 2 === 0 ? win.accent : "#d6d6da"
                                 font.pixelSize: 13
