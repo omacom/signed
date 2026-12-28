@@ -567,7 +567,6 @@ ApplicationWindow {
         Rectangle { width: parent.width; height: 1; color: "black" }
 
         Label {
-            id: pageStatus
             // Gives way to the hint where there's no room for both.
             visible: backend.hasDocument && (hint.text === "" || implicitWidth + hint.implicitWidth + 74 <= parent.width)
             anchors.left: parent.left
@@ -690,49 +689,58 @@ ApplicationWindow {
             readonly property int padding: narrow ? 20 : 32
             anchors.centerIn: parent
             width: Math.min(helpLayout.implicitWidth + 2 * padding, win.width - 24)
-            height: helpLayout.implicitHeight + 56
+            height: Math.min(helpLayout.implicitHeight + 56, win.height - 24)
             radius: theme.radius
             color: "#1c1c1e"
 
-            ColumnLayout {
-                id: helpLayout
+            Flickable {
                 anchors.centerIn: parent
                 width: parent.width - 2 * helpCard.padding
-                spacing: 16
+                height: parent.height - 56
+                contentHeight: helpLayout.implicitHeight
+                clip: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
 
-                Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                ColumnLayout {
+                    id: helpLayout
+                    width: parent.width
+                    spacing: 16
 
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: helpCard.narrow ? 2 : 4
-                    columnSpacing: 16
-                    rowSpacing: 9
+                    Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
 
-                    Repeater {
-                        model: [
-                            ["S", qsTr("Place last signature"), "Ctrl+O", qsTr("Open a PDF")],
-                            ["Shift+S", qsTr("Signature menu"), "Ctrl+S", qsTr("Save signed copy")],
-                            ["T", qsTr("Place text"), "PgUp / PgDn", qsTr("Previous / next page")],
-                            ["D", qsTr("Place today's date"), "Ctrl+= / − / 0", qsTr("Zoom in / out / fit")],
-                            ["Enter", qsTr("Edit selected text"), "Ctrl+Z", qsTr("Undo")],
-                            [qsTr("Arrows"), qsTr("Nudge 1 pt (Shift: 10 pt)"), "Ctrl+Shift+Z", qsTr("Redo")],
-                            ["[ / ]", qsTr("Smaller / larger"), "Esc", qsTr("Deselect / stop editing")],
-                            ["Ctrl+D", qsTr("Duplicate"), "Q", qsTr("Quit")],
-                            ["Delete", qsTr("Remove item"), "?", qsTr("This list")]
-                        ]
-                        delegate: Repeater {
-                            required property var modelData
-                            model: 4
-                            delegate: Label {
-                                required property int index
-                                Layout.alignment: index % 2 === 0 ? Qt.AlignRight : Qt.AlignLeft
-                                Layout.leftMargin: index === 2 && !helpCard.narrow ? 24 : 0
-                                Layout.fillWidth: index % 2 === 1
-                                wrapMode: index % 2 === 1 ? Text.WordWrap : Text.NoWrap
-                                text: modelData[index]
-                                color: index % 2 === 0 ? win.accent : "#d6d6da"
-                                font.pixelSize: 13
-                                font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: helpCard.narrow ? 2 : 4
+                        columnSpacing: 16
+                        rowSpacing: 9
+
+                        Repeater {
+                            model: [
+                                ["S", qsTr("Place last signature"), "Ctrl+O", qsTr("Open a PDF")],
+                                ["Shift+S", qsTr("Signature menu"), "Ctrl+S", qsTr("Save signed copy")],
+                                ["T", qsTr("Place text"), "PgUp / PgDn", qsTr("Previous / next page")],
+                                ["D", qsTr("Place today's date"), "Ctrl+= / − / 0", qsTr("Zoom in / out / fit")],
+                                ["Enter", qsTr("Edit selected text"), "Ctrl+Z", qsTr("Undo")],
+                                [qsTr("Arrows"), qsTr("Nudge 1 pt (Shift: 10 pt)"), "Ctrl+Shift+Z", qsTr("Redo")],
+                                ["[ / ]", qsTr("Smaller / larger"), "Esc", qsTr("Deselect / stop editing")],
+                                ["Ctrl+D", qsTr("Duplicate"), "Q", qsTr("Quit")],
+                                ["Delete", qsTr("Remove item"), "?", qsTr("This list")]
+                            ]
+                            delegate: Repeater {
+                                required property var modelData
+                                model: 4
+                                delegate: Label {
+                                    required property int index
+                                    Layout.alignment: index % 2 === 0 ? Qt.AlignRight : Qt.AlignLeft
+                                    Layout.leftMargin: index === 2 && !helpCard.narrow ? 24 : 0
+                                    Layout.fillWidth: index % 2 === 1
+                                    wrapMode: index % 2 === 1 ? Text.WordWrap : Text.NoWrap
+                                    text: modelData[index]
+                                    color: index % 2 === 0 ? win.accent : "#d6d6da"
+                                    font.pixelSize: 13
+                                    font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+                                }
                             }
                         }
                     }
