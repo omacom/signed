@@ -183,7 +183,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 10
                 placeholderText: qsTr("Name")
-                horizontalAlignment: TextInput.AlignLeft
+                horizontalAlignment: LayoutMirroring.enabled ? TextInput.AlignLeft : undefined
                 Material.roundedScale: theme.radius
                 onTextChanged: {
                     dialog.error = "";
@@ -263,7 +263,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 10
                 placeholderText: qsTr("Organization on the certificate (optional)")
-                horizontalAlignment: TextInput.AlignLeft
+                horizontalAlignment: LayoutMirroring.enabled ? TextInput.AlignLeft : undefined
                 Material.roundedScale: theme.radius
                 onAccepted: dialog.save()
                 Keys.onEscapePressed: dialog.close()
@@ -361,7 +361,7 @@ Rectangle {
                     id: passwordField
                     Layout.fillWidth: true
                     placeholderText: qsTr("Password")
-                    horizontalAlignment: TextInput.AlignLeft
+                    horizontalAlignment: LayoutMirroring.enabled ? TextInput.AlignLeft : undefined
                     echoMode: TextInput.Password
                     Material.roundedScale: theme.radius
                     onAccepted: passwordDialog.accept()
