@@ -1096,6 +1096,12 @@ private slots:
         settings.setValue("signatureKey/David", Signer::certificates().at(0).nickname);
         QVERIFY(backend.saveTo(copy));
         QVERIFY2(backend.notice().contains("breaks this PDF's earlier digital signature"), qPrintable(backend.notice()));
+
+        // And when that seal fails, which leaves the copy saved.
+        settings.setValue("signatureKey/David", QStringLiteral("missing"));
+        QVERIFY(backend.saveTo(copy));
+        QVERIFY2(backend.notice().contains("signing failed"), qPrintable(backend.notice()));
+        QVERIFY2(backend.notice().contains("breaks this PDF's earlier digital signature"), qPrintable(backend.notice()));
     }
 
     void savingASignatureWithoutACertificateUnbindsIt() {
