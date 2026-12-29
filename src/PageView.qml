@@ -10,6 +10,10 @@ Item {
     property int renderWidth: 0
     signal backgroundPressed()
 
+    // The page and what's on it are the document's, whichever way the window reads.
+    LayoutMirroring.enabled: false
+    LayoutMirroring.childrenInherit: true
+
     // pageWidth() is a call QML can't watch, so the generation is read to
     // measure again when a document with as many pages replaces this one.
     readonly property size pageSize: {

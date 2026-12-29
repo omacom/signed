@@ -14,6 +14,11 @@ ApplicationWindow {
     title: backend.hasDocument ? qsTr("%1 — Signed").arg(backend.fileName) : "Signed"
     color: "#0e0e10"
 
+    // Right-to-left languages mirror the window, but not the page.
+    readonly property bool mirrored: Qt.application.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.enabled: mirrored
+    LayoutMirroring.childrenInherit: true
+
     Material.theme: Material.Dark
     Material.accent: theme.accent
     Material.roundedScale: theme.radius
@@ -373,6 +378,7 @@ ApplicationWindow {
             id: thumbs
             width: backend.pageCount > 1 ? 132 : 0
             visible: backend.pageCount > 1
+            anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             topMargin: 16
@@ -431,7 +437,7 @@ ApplicationWindow {
         }
         HoverHandler { id: pageHover }
 
-        Rectangle { visible: thumbs.visible; x: thumbs.width; width: 1; height: parent.height; color: "black" }
+        Rectangle { visible: thumbs.visible; anchors.left: thumbs.right; width: 1; height: parent.height; color: "black" }
 
         ListView {
             id: pageList
@@ -635,7 +641,7 @@ ApplicationWindow {
     SignatureMenu {
         id: signatureMenu
         parent: signatureButton
-        x: signatureButton.width - width
+        x: win.mirrored ? 0 : signatureButton.width - width
         y: signatureButton.height + 8
         accent: win.accent
         onPicked: (name) => win.placeSignature(name, win.pendingPoint)
