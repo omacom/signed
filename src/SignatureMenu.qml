@@ -84,7 +84,8 @@ Popup {
 
                     Rectangle {
                         id: preview
-                        x: 8
+                        anchors.left: parent.left
+                        anchors.leftMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
                         width: 150
                         height: 46
@@ -106,6 +107,7 @@ Popup {
                         anchors.right: remove.left
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.name
+                        horizontalAlignment: Text.AlignLeft
                         elide: Text.ElideRight
                         color: "white"
                         font.pixelSize: 13
@@ -144,7 +146,8 @@ Popup {
                 }
                 TapHandler { onTapped: menu.addRequested() }
                 Label {
-                    x: 12
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("+ Add signature…")
                     color: menu.accent

@@ -116,7 +116,7 @@ Rectangle {
                         mipmap: true
                     }
                 }
-                Label { text: "→"; color: "#8e8e93"; font.pixelSize: 20 }
+                Label { text: LayoutMirroring.enabled ? "←" : "→"; color: "#8e8e93"; font.pixelSize: 20 }
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 170
@@ -183,6 +183,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 10
                 placeholderText: qsTr("Name")
+                horizontalAlignment: TextInput.AlignLeft
                 Material.roundedScale: theme.radius
                 onTextChanged: {
                     dialog.error = "";
@@ -228,6 +229,11 @@ Rectangle {
                 ComboBox {
                     id: certBox
                     Layout.preferredWidth: 250
+                    // Mirrored, the text would start at the very edge.
+                    Binding on rightPadding {
+                        when: certBox.mirrored
+                        value: certBox.Material.textFieldHorizontalPadding
+                    }
                     Material.roundedScale: theme.radius
                     textRole: "label"
                     valueRole: "id"
@@ -257,6 +263,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.topMargin: 10
                 placeholderText: qsTr("Organization on the certificate (optional)")
+                horizontalAlignment: TextInput.AlignLeft
                 Material.roundedScale: theme.radius
                 onAccepted: dialog.save()
                 Keys.onEscapePressed: dialog.close()
@@ -354,6 +361,7 @@ Rectangle {
                     id: passwordField
                     Layout.fillWidth: true
                     placeholderText: qsTr("Password")
+                    horizontalAlignment: TextInput.AlignLeft
                     echoMode: TextInput.Password
                     Material.roundedScale: theme.radius
                     onAccepted: passwordDialog.accept()

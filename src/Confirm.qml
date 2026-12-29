@@ -54,7 +54,7 @@ Rectangle {
             width: parent.width - 56
             spacing: 8
 
-            Label { text: confirm.title; color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold }
+            Label { width: parent.width; text: confirm.title; color: "white"; font.pixelSize: 16; font.weight: Font.DemiBold }
             Label {
                 width: parent.width
                 text: confirm.message
