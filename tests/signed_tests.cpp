@@ -1069,6 +1069,35 @@ private slots:
         QVERIFY(backend.notice().contains(QStringLiteral("signed with #1 Morgan, Ærø")));
         QCOMPARE(int(Poppler::Document::load(sealed)->signatures().size()), 1);
     }
+    void savingSaysWhenItBreaksADigitalSignature() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("lease.pdf");
+        writeBasePdf(source, 1);
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage red(60, 30, QImage::Format_ARGB32);
+        red.fill(Qt::red);
+        QCOMPARE(library.add("David", red), QString());
+
+        // The landlord signed it digitally and sent it on.
+        QVERIFY(Signer::sign(source, Signer::certificates().at(0).nickname).ok);
+        Backend backend(nullptr, nullptr, &library, &settings);
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(source)));
+        QVERIFY(backend.placeSignature("David", 0, 300, 400) >= 0);
+        const QString copy = dir.filePath("copy.pdf");
+        QVERIFY(backend.saveTo(copy));
+        const std::unique_ptr<Poppler::Document> document = Poppler::Document::load(copy);
+        QVERIFY(document);
+        QCOMPARE(int(document->signatures().size()), 1);
+        QVERIFY(signatureStatus(*document->signatures().at(0)) != Poppler::SignatureValidationInfo::SignatureValid);
+        QVERIFY2(backend.notice().contains("breaks this PDF's earlier digital signature"), qPrintable(backend.notice()));
+
+        // It says so too when the copy gets a seal of its own.
+        settings.setValue("signatureKey/David", Signer::certificates().at(0).nickname);
+        QVERIFY(backend.saveTo(copy));
+        QVERIFY2(backend.notice().contains("breaks this PDF's earlier digital signature"), qPrintable(backend.notice()));
+    }
+
     void savingASignatureWithoutACertificateUnbindsIt() {
         QTemporaryDir dir;
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
