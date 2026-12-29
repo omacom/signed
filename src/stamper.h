@@ -25,7 +25,10 @@ namespace Stamper {
 
 struct Result {
     QString error;      // empty on success
-    QString warning;    // qpdf recovered from something in the source
+    QString warning;    // what to know about the copy: it broke a digital
+                        // signature, or qpdf recovered from something in the source
+    bool brokeSignature = false; // the source had a digital signature, which no
+                                 // longer holds for the copy
 };
 
 // The displayed size, in points, of every page — what poppler shows and what

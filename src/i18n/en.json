@@ -102,6 +102,7 @@
   "The certificate file is protected. Its password is asked once for the import and never stored.": "The certificate file is protected. Its password is asked once for the import and never stored.",
   "The original PDF had problems that were repaired in the signed copy.": "The original PDF had problems that were repaired in the signed copy.",
   "The portal file picker failed: %1": "The portal file picker failed: %1",
+  "The signed copy breaks this PDF's earlier digital signature.": "The signed copy breaks this PDF's earlier digital signature.",
   "There's no signature in that image.": "There's no signature in that image.",
   "This PDF is password protected.": "This PDF is password protected.",
   "This list": "This list",

@@ -194,11 +194,14 @@ bool Backend::saveTo(const QString &target) {
     }
 
     // A failure outranks a partial success: a copy missing one of its
-    // certificates must say so.
+    // certificates must say so. So must one that broke someone else's.
+    const QString broke = result.brokeSignature ? QLatin1Char(' ') + result.warning : QString();
     if (cancelled)
-        setNotice(tr("Saved %1, but signing was cancelled.").arg(QFileInfo(target).fileName()));
+        setNotice(tr("Saved %1, but signing was cancelled.").arg(QFileInfo(target).fileName()) + broke);
     else if (!failure.isEmpty())
-        setNotice(tr("Saved %1, but signing failed: %2").arg(QFileInfo(target).fileName(), failure));
+        setNotice(tr("Saved %1, but signing failed: %2").arg(QFileInfo(target).fileName(), failure) + broke);
+    else if (result.brokeSignature)
+        setNotice(result.warning);
     else if (!signedWith.isEmpty())
         setNotice(tr("Saved %1, signed with %2").arg(QFileInfo(target).fileName(), signedWith.join(QStringLiteral(", "))));
     else

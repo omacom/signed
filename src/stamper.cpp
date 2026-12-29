@@ -11,6 +11,7 @@
 #include <QTemporaryFile>
 
 #include <qpdf/QPDF.hh>
+#include <qpdf/QPDFAcroFormDocumentHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
@@ -98,6 +99,15 @@ QList<Geometry> readGeometry(QPDF &pdf) {
 void openPdf(QPDF &pdf, const QString &path) {
     pdf.setSuppressWarnings(true);
     pdf.processFile(QFile::encodeName(path).constData());
+}
+
+// Whether someone signed the PDF digitally. A signature field alone is only a
+// place to sign; its value is the signature.
+bool isDigitallySigned(QPDF &pdf) {
+    for (auto &field : QPDFAcroFormDocumentHelper(pdf).getFormFields())
+        if (field.getFieldType() == "/Sig" && field.getValue().isDictionary())
+            return true;
+    return false;
 }
 
 QString describe(const std::exception &e) {
@@ -242,7 +252,11 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         QPDFWriter writer(pdf, QFile::encodeName(output.fileName()).constData());
         writer.write();
 
-        if (pdf.anyWarnings())
+        // The file is written anew, so its bytes are no longer the signed ones.
+        result.brokeSignature = isDigitallySigned(pdf);
+        if (result.brokeSignature)
+            result.warning = tr("The signed copy breaks this PDF's earlier digital signature.");
+        else if (pdf.anyWarnings())
             result.warning = tr("The original PDF had problems that were repaired in the signed copy.");
     } catch (const std::exception &e) {
         QFile::remove(output.fileName());

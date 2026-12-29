@@ -81,6 +81,7 @@ Letter keys do nothing while you're typing.
 ## Limits
 
 - Password-protected PDFs can't be opened.
+- Signing a PDF that someone already signed digitally breaks their digital signature in the signed copy. Signed says so when it saves; the original keeps it.
 - Form fields aren't filled in as fields; place text over them instead.
 - Signatures come from images; there's no drawing with the mouse.
 - A digital seal is self-signed: it shows the file is unchanged, but it isn't a qualified electronic signature (QES).
