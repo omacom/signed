@@ -308,7 +308,7 @@ ApplicationWindow {
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
-                Layout.maximumWidth: topBar.width - tools.width - 80
+                Layout.maximumWidth: Math.max(0, topBar.width - tools.width - 60)
             }
             Rectangle {
                 visible: backend.dirty
@@ -323,6 +323,9 @@ ApplicationWindow {
                 id: tools
                 spacing: 8
                 visible: backend.hasDocument
+                // Switch to icons before the full labels crowd the file name.
+                readonly property bool compact: signatureButton.fullWidth + textButton.fullWidth + dateButton.fullWidth
+                                                + saveButton.fullWidth + 1 + 4 * spacing > topBar.width - 124
 
                 BarButton {
                     id: signatureButton
@@ -330,19 +333,24 @@ ApplicationWindow {
                     icon: win.icons.signature
                     key: "S"
                     menu: true
+                    compact: tools.compact
                     active: signatureMenu.opened
                     accent: win.accent
                     onClicked: signatureMenu.opened ? signatureMenu.close() : win.openSignatureMenu()
                 }
                 BarButton {
+                    id: textButton
                     text: qsTr("Text")
+                    compact: tools.compact
                     icon: win.icons.text
                     key: "T"
                     accent: win.accent
                     onClicked: win.placeText()
                 }
                 BarButton {
+                    id: dateButton
                     text: qsTr("Date")
+                    compact: tools.compact
                     icon: win.icons.date
                     key: "D"
                     accent: win.accent
@@ -350,7 +358,10 @@ ApplicationWindow {
                 }
                 Rectangle { width: 1; height: 22; color: "#3a3a3c"; anchors.verticalCenter: parent.verticalCenter }
                 BarButton {
+                    id: saveButton
                     text: qsTr("Save signed copy…")
+                    shortText: qsTr("Save")
+                    compact: tools.compact
                     primary: true
                     accent: win.accent
                     accentForeground: win.accentForeground
@@ -371,8 +382,9 @@ ApplicationWindow {
 
         ListView {
             id: thumbs
-            width: backend.pageCount > 1 ? 132 : 0
-            visible: backend.pageCount > 1
+            // A phone-sized window gives the page the whole width; the status bar still counts pages.
+            visible: backend.pageCount > 1 && body.width >= 480
+            width: visible ? 132 : 0
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             topMargin: 16
@@ -549,16 +561,18 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 30
+        // Grows for a notice too long for one line.
+        height: Math.max(30, hint.implicitHeight + 14)
         color: "#1c1c1e"
 
         Rectangle { width: parent.width; height: 1; color: "black" }
 
         Label {
+            // Gives way to the hint where there's no room for both.
+            visible: backend.hasDocument && (hint.text === "" || implicitWidth + hint.implicitWidth + 74 <= parent.width)
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
-            visible: backend.hasDocument
             textFormat: Text.StyledText
             text: {
                 const items = backend.items.count;
@@ -582,6 +596,11 @@ ApplicationWindow {
             spacing: 14
 
             Label {
+                id: hint
+                width: Math.min(implicitWidth, win.width - 60)
+                elide: Text.ElideRight
+                // All of a notice shows: its end can say that signing failed.
+                wrapMode: backend.notice !== "" ? Text.Wrap : Text.NoWrap
                 anchors.verticalCenter: parent.verticalCenter
                 text: {
                     if (backend.notice !== "")
@@ -635,6 +654,7 @@ ApplicationWindow {
     SignatureMenu {
         id: signatureMenu
         parent: signatureButton
+        margins: backend.hasDocument && tools.compact ? 0 : -1
         x: signatureButton.width - width
         y: signatureButton.height + 8
         accent: win.accent
@@ -667,47 +687,63 @@ ApplicationWindow {
         MouseArea { anchors.fill: parent; onClicked: win.helpVisible = false }
 
         Rectangle {
+            id: helpCard
+            readonly property bool narrow: win.width < 640
+            readonly property int padding: narrow ? 20 : 32
             anchors.centerIn: parent
-            width: helpLayout.implicitWidth + 64
-            height: helpLayout.implicitHeight + 56
+            width: Math.min(helpLayout.implicitWidth + 2 * padding, win.width - 24)
+            height: Math.min(helpLayout.implicitHeight + 56, win.height - 24)
             radius: theme.radius
             color: "#1c1c1e"
 
-            ColumnLayout {
-                id: helpLayout
+            Flickable {
                 anchors.centerIn: parent
-                spacing: 16
+                width: parent.width - 2 * helpCard.padding
+                height: parent.height - 56
+                contentHeight: helpLayout.implicitHeight
+                clip: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
 
-                Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+                ColumnLayout {
+                    id: helpLayout
+                    width: parent.width
+                    spacing: 16
 
-                GridLayout {
-                    columns: 4
-                    columnSpacing: 16
-                    rowSpacing: 9
+                    Label { text: qsTr("Hotkeys"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
 
-                    Repeater {
-                        model: [
-                            ["S", qsTr("Place last signature"), "Ctrl+O", qsTr("Open a PDF")],
-                            ["Shift+S", qsTr("Signature menu"), "Ctrl+S", qsTr("Save signed copy")],
-                            ["T", qsTr("Place text"), "PgUp / PgDn", qsTr("Previous / next page")],
-                            ["D", qsTr("Place today's date"), "Ctrl+= / − / 0", qsTr("Zoom in / out / fit")],
-                            ["Enter", qsTr("Edit selected text"), "Ctrl+Z", qsTr("Undo")],
-                            [qsTr("Arrows"), qsTr("Nudge 1 pt (Shift: 10 pt)"), "Ctrl+Shift+Z", qsTr("Redo")],
-                            ["[ / ]", qsTr("Smaller / larger"), "Esc", qsTr("Deselect / stop editing")],
-                            ["Ctrl+D", qsTr("Duplicate"), "Q", qsTr("Quit")],
-                            ["Delete", qsTr("Remove item"), "?", qsTr("This list")]
-                        ]
-                        delegate: Repeater {
-                            required property var modelData
-                            model: 4
-                            delegate: Label {
-                                required property int index
-                                Layout.alignment: index % 2 === 0 ? Qt.AlignRight : Qt.AlignLeft
-                                Layout.leftMargin: index === 2 ? 24 : 0
-                                text: modelData[index]
-                                color: index % 2 === 0 ? win.accent : "#d6d6da"
-                                font.pixelSize: 13
-                                font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: helpCard.narrow ? 2 : 4
+                        columnSpacing: 16
+                        rowSpacing: 9
+
+                        Repeater {
+                            model: [
+                                ["S", qsTr("Place last signature"), "Ctrl+O", qsTr("Open a PDF")],
+                                ["Shift+S", qsTr("Signature menu"), "Ctrl+S", qsTr("Save signed copy")],
+                                ["T", qsTr("Place text"), "PgUp / PgDn", qsTr("Previous / next page")],
+                                ["D", qsTr("Place today's date"), "Ctrl+= / − / 0", qsTr("Zoom in / out / fit")],
+                                ["Enter", qsTr("Edit selected text"), "Ctrl+Z", qsTr("Undo")],
+                                [qsTr("Arrows"), qsTr("Nudge 1 pt (Shift: 10 pt)"), "Ctrl+Shift+Z", qsTr("Redo")],
+                                ["[ / ]", qsTr("Smaller / larger"), "Esc", qsTr("Deselect / stop editing")],
+                                ["Ctrl+D", qsTr("Duplicate"), "Q", qsTr("Quit")],
+                                ["Delete", qsTr("Remove item"), "?", qsTr("This list")]
+                            ]
+                            delegate: Repeater {
+                                required property var modelData
+                                model: 4
+                                delegate: Label {
+                                    required property int index
+                                    Layout.alignment: index % 2 === 0 ? Qt.AlignRight : Qt.AlignLeft
+                                    Layout.leftMargin: index === 2 && !helpCard.narrow ? 24 : 0
+                                    Layout.fillWidth: index % 2 === 1
+                                    wrapMode: index % 2 === 1 ? Text.WordWrap : Text.NoWrap
+                                    text: modelData[index]
+                                    color: index % 2 === 0 ? win.accent : "#d6d6da"
+                                    font.pixelSize: 13
+                                    font.family: index % 2 === 0 ? "monospace" : Qt.application.font.family
+                                }
                             }
                         }
                     }
