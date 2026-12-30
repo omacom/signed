@@ -561,7 +561,8 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 30
+        // Grows for a notice too long for one line.
+        height: Math.max(30, hint.implicitHeight + 14)
         color: "#1c1c1e"
 
         Rectangle { width: parent.width; height: 1; color: "black" }
@@ -598,6 +599,8 @@ ApplicationWindow {
                 id: hint
                 width: Math.min(implicitWidth, win.width - 60)
                 elide: Text.ElideRight
+                // All of a notice shows: its end can say that signing failed.
+                wrapMode: backend.notice !== "" ? Text.Wrap : Text.NoWrap
                 anchors.verticalCenter: parent.verticalCenter
                 text: {
                     if (backend.notice !== "")
