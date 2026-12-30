@@ -295,7 +295,7 @@ void Backend::setPreviewThreshold(qreal threshold) {
 }
 
 void Backend::updatePreview() {
-    m_preview = SignatureLibrary::removeBackground(m_previewSource, m_previewThreshold);
+    m_preview = SignatureLibrary::removeBackground(m_previewSource, m_previewThreshold, &m_previewTransparent);
     ++m_previewRevision;
     emit previewChanged();
 }
@@ -337,6 +337,7 @@ QString Backend::saveSignature(const QString &name, const QString &organization,
     emit lastSignatureChanged();
     m_previewSource = {};
     m_preview = {};
+    m_previewTransparent = false;
     ++m_previewRevision;
     emit previewChanged();
     return {};

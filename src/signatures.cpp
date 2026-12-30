@@ -42,18 +42,6 @@ QImage cropToInk(const QImage &image) {
     return cropped;
 }
 
-bool hasTransparency(const QImage &image) {
-    if (!image.hasAlphaChannel())
-        return false;
-    for (int y = 0; y < image.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
-        for (int x = 0; x < image.width(); ++x)
-            if (qAlpha(line[x]) < 250)
-                return true;
-    }
-    return false;
-}
-
 int luminance(QRgb pixel) {
     return (qRed(pixel) * 299 + qGreen(pixel) * 587 + qBlue(pixel) * 114) / 1000;
 }
@@ -167,11 +155,24 @@ QImage SignatureLibrary::load(const QString &path, QString *error) {
     return image;
 }
 
-QImage SignatureLibrary::removeBackground(const QImage &source, qreal threshold) {
-    if (source.isNull())
-        return {};
+static bool hasTransparency(const QImage &image) {
+    for (int y = 0; y < image.height(); ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+            if (qAlpha(line[x]) < 250)
+                return true;
+    }
+    return false;
+}
+
+QImage SignatureLibrary::removeBackground(const QImage &source, qreal threshold, bool *alreadyTransparent) {
     QImage image = source.convertToFormat(QImage::Format_ARGB32);
-    if (hasTransparency(image))
+    const bool transparent = hasTransparency(image);
+    if (alreadyTransparent)
+        *alreadyTransparent = transparent;
+    if (image.isNull())
+        return {};
+    if (transparent)
         return cropToInk(image);
 
     if (std::max(image.width(), image.height()) > 2400)

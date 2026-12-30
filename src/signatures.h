@@ -33,7 +33,7 @@ public:
     // cropped to the ink. threshold is how dark, relative to the paper, a
     // pixel must be to count as ink. Images that already have transparency are
     // only cropped. Returns a null image when no ink is left.
-    static QImage removeBackground(const QImage &source, qreal threshold);
+    static QImage removeBackground(const QImage &source, qreal threshold, bool *alreadyTransparent = nullptr);
     static QImage load(const QString &path, QString *error = nullptr);
 
 signals:

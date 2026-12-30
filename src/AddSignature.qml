@@ -90,18 +90,23 @@ Rectangle {
 
             Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
             Label {
+                objectName: "paperHint"
                 Layout.topMargin: 4
                 Layout.bottomMargin: 18
+                visible: !backend.previewTransparent
                 text: qsTr("Use a scan or a well-lit photo of your signature on white paper.")
                 color: "#b8b8bc"
                 font.pixelSize: 13
             }
 
             RowLayout {
+                Layout.topMargin: backend.previewTransparent ? 18 : 0
                 spacing: 14
                 Layout.fillWidth: true
 
                 Rectangle {
+                    objectName: "sourcePreview"
+                    visible: !backend.previewTransparent
                     Layout.fillWidth: true
                     Layout.preferredHeight: 170
                     radius: Math.min(8, theme.radius)
@@ -110,14 +115,21 @@ Rectangle {
                     Image {
                         anchors.fill: parent
                         anchors.margins: 8
-                        source: dialog.visible ? "image://preview/source/" + backend.previewRevision : ""
+                        source: dialog.visible && !backend.previewTransparent ? "image://preview/source/" + backend.previewRevision : ""
                         fillMode: Image.PreserveAspectFit
                         cache: false
                         mipmap: true
                     }
                 }
-                Label { text: "→"; color: "#8e8e93"; font.pixelSize: 20 }
+                Label {
+                    objectName: "conversionArrow"
+                    visible: !backend.previewTransparent
+                    text: "→"
+                    color: "#8e8e93"
+                    font.pixelSize: 20
+                }
                 Rectangle {
+                    objectName: "resultPreview"
                     Layout.fillWidth: true
                     Layout.preferredHeight: 170
                     radius: Math.min(8, theme.radius)
@@ -148,9 +160,12 @@ Rectangle {
                         mipmap: true
                     }
                     Label {
+                        objectName: "emptyPreviewLabel"
                         anchors.centerIn: parent
                         visible: backend.previewEmpty
-                        text: qsTr("No ink left — move the slider toward Less.")
+                        text: backend.previewTransparent
+                              ? qsTr("There's no signature in that image.")
+                              : qsTr("No ink left — move the slider toward Less.")
                         color: "#666"
                         font.pixelSize: 12
                     }
@@ -158,12 +173,16 @@ Rectangle {
             }
 
             Label {
+                objectName: "thresholdLabel"
+                visible: !backend.previewTransparent
                 Layout.topMargin: 18
                 text: qsTr("Paper threshold")
                 color: "#b8b8bc"
                 font.pixelSize: 12
             }
             RowLayout {
+                objectName: "thresholdRow"
+                visible: !backend.previewTransparent
                 Layout.fillWidth: true
                 spacing: 8
                 Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: 12 }
@@ -181,7 +200,7 @@ Rectangle {
             TextField {
                 id: nameField
                 Layout.fillWidth: true
-                Layout.topMargin: 10
+                Layout.topMargin: backend.previewTransparent ? 18 : 10
                 placeholderText: qsTr("Name")
                 Material.roundedScale: theme.radius
                 onTextChanged: {

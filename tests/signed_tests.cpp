@@ -10,6 +10,11 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPdfWriter>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickView>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -22,6 +27,7 @@
 
 #include "backend.h"
 #include "items.h"
+#include "pageprovider.h"
 #include "signatures.h"
 #include "signer.h"
 #include "stamper.h"
@@ -1154,6 +1160,93 @@ private slots:
         const auto signatures = document->signatures();
         QCOMPARE(signatures.size(), 1);
         QCOMPARE(signatureStatus(*signatures.at(0)), Poppler::SignatureValidationInfo::SignatureValid);
+    }
+
+    void transparentSignatureSkipsPaperConversionUi() {
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        Backend backend(nullptr, nullptr, &library, &settings);
+        Theme theme(dir.path());
+
+        QImage transparentPng(80, 40, QImage::Format_ARGB32);
+        transparentPng.fill(Qt::transparent);
+        QPainter(&transparentPng).fillRect(15, 10, 50, 15, Qt::black);
+        const QString transparentPath = dir.filePath("transparent.png");
+        QVERIFY(transparentPng.save(transparentPath));
+
+        QImage emptyTransparentPng(80, 40, QImage::Format_ARGB32);
+        emptyTransparentPng.fill(Qt::transparent);
+        const QString emptyTransparentPath = dir.filePath("empty.png");
+        QVERIFY(emptyTransparentPng.save(emptyTransparentPath));
+
+        QImage opaqueRgbaPng(80, 40, QImage::Format_ARGB32);
+        opaqueRgbaPng.fill(Qt::white);
+        QPainter(&opaqueRgbaPng).fillRect(15, 10, 50, 15, Qt::black);
+        const QString opaquePath = dir.filePath("paper.png");
+        QVERIFY(opaqueRgbaPng.save(opaquePath));
+
+        bool transparent = false;
+        SignatureLibrary::removeBackground(transparentPng.convertToFormat(QImage::Format_RGBA8888), .25, &transparent);
+        QVERIFY(transparent);
+        SignatureLibrary::removeBackground(opaqueRgbaPng.convertToFormat(QImage::Format_RGBA8888), .25, &transparent);
+        QVERIFY(!transparent);
+        QVERIFY(QImage(opaquePath).hasAlphaChannel());
+
+        QQuickStyle::setStyle(QStringLiteral("Material"));
+        QQuickView view;
+        view.engine()->addImageProvider("preview", new FunctionImageProvider([&backend](const QString &id) {
+            return backend.previewImage(id);
+        }));
+        view.rootContext()->setContextProperty("backend", &backend);
+        view.rootContext()->setContextProperty("theme", &theme);
+        view.resize(720, 640);
+        view.setSource(QUrl::fromLocalFile(sourceFolder() + "/AddSignature.qml"));
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        auto *dialog = view.rootObject();
+        QVERIFY(dialog);
+
+        auto *paperHint = dialog->findChild<QQuickItem *>(QStringLiteral("paperHint"));
+        auto *sourcePreview = dialog->findChild<QQuickItem *>(QStringLiteral("sourcePreview"));
+        auto *arrow = dialog->findChild<QQuickItem *>(QStringLiteral("conversionArrow"));
+        auto *resultPreview = dialog->findChild<QQuickItem *>(QStringLiteral("resultPreview"));
+        auto *thresholdLabel = dialog->findChild<QQuickItem *>(QStringLiteral("thresholdLabel"));
+        auto *thresholdRow = dialog->findChild<QQuickItem *>(QStringLiteral("thresholdRow"));
+        auto *emptyLabel = dialog->findChild<QQuickItem *>(QStringLiteral("emptyPreviewLabel"));
+        QVERIFY(paperHint && sourcePreview && arrow && resultPreview && thresholdLabel && thresholdRow && emptyLabel);
+
+        // Already-transparent PNG hides the white-paper conversion UI and slider.
+        QVERIFY(backend.loadSignatureImage(transparentPath));
+        QVERIFY(backend.previewTransparent());
+        QVERIFY(!backend.previewEmpty());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QVERIFY(dialog->isVisible());
+        QVERIFY(!paperHint->isVisible());
+        QVERIFY(!sourcePreview->isVisible());
+        QVERIFY(!arrow->isVisible());
+        QVERIFY(resultPreview->isVisible());
+        QVERIFY(!thresholdLabel->isVisible());
+        QVERIFY(!thresholdRow->isVisible());
+
+        // Switching to an opaque RGBA PNG (paper scan) shows the conversion UI.
+        QVERIFY(backend.loadSignatureImage(opaquePath));
+        QVERIFY(!backend.previewTransparent());
+        QVERIFY(paperHint->isVisible());
+        QVERIFY(sourcePreview->isVisible());
+        QVERIFY(arrow->isVisible());
+        QVERIFY(resultPreview->isVisible());
+        QVERIFY(thresholdLabel->isVisible());
+        QVERIFY(thresholdRow->isVisible());
+
+        // Switching to an empty transparent PNG hides the slider and avoids telling
+        // the user to move a slider that isn't shown.
+        QVERIFY(backend.loadSignatureImage(emptyTransparentPath));
+        QVERIFY(backend.previewTransparent());
+        QVERIFY(backend.previewEmpty());
+        QVERIFY(!thresholdRow->isVisible());
+        QVERIFY(emptyLabel->isVisible());
+        QCOMPARE(emptyLabel->property("text").toString(), QStringLiteral("There's no signature in that image."));
     }
 };
 
