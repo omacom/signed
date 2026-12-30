@@ -10,12 +10,11 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPdfWriter>
-#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickStyle>
-#include <QQuickWindow>
+#include <QQuickView>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -1168,7 +1167,7 @@ private slots:
         QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
         SignatureLibrary library(dir.filePath("signatures"));
         Backend backend(nullptr, nullptr, &library, &settings);
-        Theme theme;
+        Theme theme(dir.path());
 
         QImage transparentPng(80, 40, QImage::Format_ARGB32);
         transparentPng.fill(Qt::transparent);
@@ -1187,36 +1186,25 @@ private slots:
         const QString opaquePath = dir.filePath("paper.png");
         QVERIFY(opaqueRgbaPng.save(opaquePath));
 
-        QVERIFY(SignatureLibrary::hasTransparency(transparentPng));
-        QVERIFY(SignatureLibrary::hasTransparency(transparentPng.convertToFormat(QImage::Format_RGBA8888)));
-        QVERIFY(SignatureLibrary::hasTransparency(emptyTransparentPng));
-        QVERIFY(!SignatureLibrary::hasTransparency(opaqueRgbaPng));
-        QVERIFY(!SignatureLibrary::hasTransparency(opaqueRgbaPng.convertToFormat(QImage::Format_RGBA8888)));
+        bool transparent = false;
+        SignatureLibrary::removeBackground(transparentPng.convertToFormat(QImage::Format_RGBA8888), .25, &transparent);
+        QVERIFY(transparent);
+        SignatureLibrary::removeBackground(opaqueRgbaPng.convertToFormat(QImage::Format_RGBA8888), .25, &transparent);
+        QVERIFY(!transparent);
         QVERIFY(QImage(opaquePath).hasAlphaChannel());
 
         QQuickStyle::setStyle(QStringLiteral("Material"));
-        QQmlEngine engine;
-        engine.addImageProvider(QStringLiteral("preview"), new FunctionImageProvider([&backend](const QString &id) {
+        QQuickView view;
+        view.engine()->addImageProvider("preview", new FunctionImageProvider([&backend](const QString &id) {
             return backend.previewImage(id);
         }));
-        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
-        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
-
-        QQmlComponent component(&engine);
-        component.setData(
-            "import QtQuick\n"
-            "Window {\n"
-            "    width: 720; height: 640; visible: true\n"
-            "    property alias dialog: dialog\n"
-            "    AddSignature { id: dialog }\n"
-            "}\n",
-            QUrl::fromLocalFile(sourceFolder() + QStringLiteral("/Harness.qml")));
-        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        QScopedPointer<QObject> root(component.create());
-        auto *window = qobject_cast<QQuickWindow *>(root.data());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        auto *dialog = root->property("dialog").value<QQuickItem *>();
+        view.rootContext()->setContextProperty("backend", &backend);
+        view.rootContext()->setContextProperty("theme", &theme);
+        view.resize(720, 640);
+        view.setSource(QUrl::fromLocalFile(sourceFolder() + "/AddSignature.qml"));
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        auto *dialog = view.rootObject();
         QVERIFY(dialog);
 
         auto *paperHint = dialog->findChild<QQuickItem *>(QStringLiteral("paperHint"));

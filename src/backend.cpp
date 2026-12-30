@@ -281,7 +281,6 @@ bool Backend::loadSignatureImage(const QString &path) {
         return false;
     }
     m_previewSource = image;
-    m_previewTransparent = SignatureLibrary::hasTransparency(image);
     m_previewName = m_signatures->count() == 0 ? tr("Signature") : QString();
     updatePreview();
     emit signatureImageReady();
@@ -296,7 +295,7 @@ void Backend::setPreviewThreshold(qreal threshold) {
 }
 
 void Backend::updatePreview() {
-    m_preview = SignatureLibrary::removeBackground(m_previewSource, m_previewThreshold);
+    m_preview = SignatureLibrary::removeBackground(m_previewSource, m_previewThreshold, &m_previewTransparent);
     ++m_previewRevision;
     emit previewChanged();
 }
