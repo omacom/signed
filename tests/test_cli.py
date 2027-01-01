@@ -11,15 +11,15 @@ import zlib
 APP = Path(os.environ.get('SIGNED', Path(__file__).resolve().parents[1] / 'build/signed'))
 
 
-def write_pdf(path, pages=2):
-    """A Letter-sized PDF with a label and a line to sign on, on every page."""
+def write_pdf(path, pages=2, size='612 792'):
+    """A PDF, Letter-sized unless told otherwise, with a label and a line to sign on, on every page."""
     objects = ['<< /Type /Catalog /Pages 2 0 R >>', None, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
     kids = []
     for page in range(pages):
         content = (f'BT /F1 10 Tf 72 580 Td (Signature {page + 1}) Tj ET\n72 600 m 300 600 l S').encode()
         objects.append(f'<< /Length {len(content)} >>\nstream\n{content.decode()}\nendstream')
         kids.append(len(objects) + 1)
-        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] '
                        f'/Resources << /Font << /F1 3 0 R >> >> /Contents {len(objects)} 0 R >>')
     objects[1] = f'<< /Type /Pages /Kids [{" ".join(f"{k} 0 R" for k in kids)}] /Count {pages} >>'
     out, offsets = b'%PDF-1.4\n', []
@@ -99,6 +99,20 @@ class CliTests(unittest.TestCase):
         # PDF space counts up from the bottom; these points count down from the top.
         self.assertAlmostEqual(line['y'] + line['height'], 792 - 580, delta=4)
         self.signed('text', self.pdf, '--page', '3', code=1)
+
+    def test_decimal_comma(self):
+        # Much of the world writes 595,28 where a PDF has 595.28. Few systems
+        # have such a locale installed, so the test makes its own.
+        (self.root / 'numbers').write_text('LC_NUMERIC\ndecimal_point ","\nthousands_sep "."\ngrouping 3;3\nEND LC_NUMERIC\n')
+        subprocess.run(['localedef', '--force', '-i', 'numbers', '-f', 'UTF-8', './comma.UTF-8'],
+                       cwd=self.root, capture_output=True)
+        self.assertTrue((self.root / 'comma.UTF-8/LC_NUMERIC').exists())
+        self.env = {key: value for key, value in self.env.items() if not key.startswith('LC_')}
+        self.env.update(LOCPATH=f'{self.root}:/usr/lib/locale', LANG='C.UTF-8', LC_NUMERIC='comma.UTF-8')
+        write_pdf(self.root / 'a4.pdf', size='595.28 841.89')
+        self.json('sign', 'a4.pdf', 'out.pdf', '--item', '{"page": 1, "text": "Here", "x": 100, "y": 200}')
+        [line] = [line for line in self.json('text', 'out.pdf', '--page', '1')['lines'] if line['text'] == 'Here']
+        self.assertAlmostEqual(line['y'], 200, delta=.2)
 
     def test_changing_a_signature_forgets_its_size(self):
         self.add_signature()

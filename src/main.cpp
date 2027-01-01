@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QDir>
 #include <QUrl>
+#include <clocale>
 #include <cstdio>
 
 #include "backend.h"
@@ -41,6 +42,10 @@ int main(int argc, char *argv[]) {
     // app_id) and the launcher pick up the installed icon.
     app.setDesktopFileName("signed");
     app.setWindowIcon(QIcon::fromTheme("signed"));
+
+    // Qt takes on the system's number format, but qpdf reads a PDF's numbers
+    // with the C library, where a decimal comma would cut 595.28 to 595.
+    setlocale(LC_NUMERIC, "C");
 
     QStringList args = app.arguments();
     if (first == "--version" || first == "-v") {

@@ -13,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <clocale>
 #include <poppler-form.h>
 #include <poppler-qt6.h>
 #include <qpdf/QPDF.hh>
@@ -333,6 +334,7 @@ class SignedTests : public QObject {
 
 private slots:
     void initTestCase() {
+        setlocale(LC_NUMERIC, "C"); // as main() does
         QVERIFY(dataHome.isValid());
         QVERIFY(QDir(dataHome.path()).mkpath("data"));
         qputenv("XDG_DATA_HOME", QDir(dataHome.path()).filePath("data").toLocal8Bit());
