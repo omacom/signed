@@ -660,9 +660,9 @@ private slots:
             };
             const auto middle = box(256, 346, 356, 446);
             const char *green = "0 1 0 rg 0 0 100 100 re f";
-            add("/FT /Tx /T (covered) /V (A) /MK << /BG [0 1 0] >>", middle, green);
             const auto seal = add("/FT /Sig /T (seal)", middle, green);
-            add("/FT /Tx /T (no drawing) /V (A) /MK << /BG [0 1 0] >>", middle, nullptr);
+            add("/FT /Tx /T (covered) /V (A) /MK << /BG [0 1 0] >>", box(256, 346, 306, 446), green);
+            add("/FT /Tx /T (no drawing) /V (A) /MK << /BG [0 1 0] >>", box(306, 346, 356, 446), nullptr);
             add("/FT /Tx /T (hidden) /F 2 /MK << /BG [0 1 0] >>", middle, green);
             // Each of these stays for its own reason, so none lies over another.
             add("/FT /Tx /T (hidden layer) /OC " + layer.unparse() + " /MK << /BG [0 1 0] >>", box(256, 346, 300, 446), green);
@@ -716,11 +716,53 @@ private slots:
                                              field.getKey("/V").unparse() + " " + field.getKey("/MK").unparse());
         }
         const QString background = QStringLiteral(" << /BG [ 0 1 0 ] >>"), none = QStringLiteral(" << >>");
-        QCOMPARE(fields, QStringList({(drawnByViewer ? "covered: (A)" + none : "covered off the page: (A)" + background),
-                                      "seal off the page: null null", "no drawing: (A)" + none,
+        QCOMPARE(fields, QStringList({"seal off the page: null null",
+                                      (drawnByViewer ? "covered: (A)" + none : "covered off the page: (A)" + background),
+                                      "no drawing: (A)" + none,
                                       "hidden: null" + background, "hidden layer: null" + background,
                                       "hole: null" + background, "no background: null null",
                                       "corner: null" + background}));
+    }
+
+    void viewerDrawnFields_data() {
+        QTest::addColumn<QString>("background");
+        QTest::addColumn<bool>("shared");
+        QTest::newRow("shared") << QString("/MK << /BG [0 1 0] >>") << true;
+        QTest::newRow("bad color") << QString("/MK << /BG [0 /Green 0] >>") << false;
+        QTest::newRow("value above moved background") << QString("/MK << /BG [0 1 0] >>") << false;
+        QTest::newRow("value alone") << QString() << false;
+    }
+
+    void viewerDrawnFields() {
+        QFETCH(QString, background);
+        QFETCH(bool, shared);
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        const QString target = dir.filePath("signed.pdf");
+        writeBasePdf(source, 2);
+        editPdf(source, [&](QPDF &pdf, std::vector<QPDFPageObjectHelper> &pages) {
+            const auto rect = box(80, 600, 300, 650);
+            auto field = annotate(pdf, pages.at(0), "/Subtype /Widget /FT /Tx /T (first) /V (A) " + background.toStdString(),
+                                  rect, nullptr);
+            if (shared)
+                pages.at(1).getObjectHandle().replaceKey("/Annots", QPDFObjectHandle::newArray({field}));
+            else
+                annotate(pdf, pages.at(0), "/Subtype /Widget /FT /Tx /T (second)", rect, "0 0 1 rg 0 0 100 100 re f");
+        });
+
+        Stamp text;
+        text.text = QStringLiteral("Name");
+        text.rect.moveTopLeft({100, 155});
+        QVERIFY(Stamper::stamp(source, target, {text}).error.isEmpty());
+        QPDF pdf;
+        pdf.processFile(QFile::encodeName(target).constData());
+        auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
+        if (shared || background.contains("/Green")) {
+            auto field = pages.at(shared ? 1 : 0).getAnnotations().at(0).getObjectHandle();
+            QVERIFY(field.getKey("/MK").hasKey("/BG"));
+        }
+        if (!shared)
+            QCOMPARE(pages.at(0).getAnnotations().size(), 2u);
     }
 
     // In the page, such a field would come out below what it covers now.

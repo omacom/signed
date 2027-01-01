@@ -164,29 +164,38 @@ bool marks(const Stamp &stamp, const QRectF &area) {
     return false;
 }
 
-// Takes what hides the stamps out of a field, and returns the content that draws
-// it into the page instead. Empty if there's nothing of that kind.
-std::string lowerField(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, QPDFAnnotationObjectHelper &widget,
-                       const QRectF &area) {
+struct LoweredField {
+    std::string content;
+    bool removed = false;
+};
+
+LoweredField lowerField(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, QPDFAnnotationObjectHelper &widget,
+                        const QRectF &area, bool shared) {
     QPDFObjectHandle field = widget.getObjectHandle();
     QPDFObjectHandle drawing = widget.getAppearanceStream("/N");
     const QPDFObjectHandle redraw = pdf.getRoot().getKey("/AcroForm").getKeyIfDict("/NeedAppearances");
     if (!drawing.isStream() ||
         (redraw.isBool() && redraw.getBoolValue() && QPDFFormFieldObjectHelper(field).getFieldType() != "/Sig")) {
-        // The viewer draws the value itself, so only the background moves.
+        // The viewer draws the value itself. Removing a shared background
+        // here would take it off other pages too.
+        if (shared)
+            return {};
         QPDFObjectHandle look = field.getKey("/MK");
         const QPDFObjectHandle background = look.getKeyIfDict("/BG");
         const int colors = background.isArray() ? background.getArrayNItems() : 0;
         if (colors != 1 && colors != 3 && colors != 4)
             return {};
         std::string content = "q ";
-        for (const QPDFObjectHandle &color : background.getArrayAsVector())
+        for (const QPDFObjectHandle &color : background.getArrayAsVector()) {
+            if (!color.isNumber())
+                return {};
             content += color.unparseResolved() + " ";
+        }
         look = look.shallowCopy();
         look.removeKey("/BG");
         field.replaceKey("/MK", look);
-        return content + (colors == 1 ? "g " : colors == 3 ? "rg " : "k ") +
-               operands({area.x(), area.y(), area.width(), area.height()}) + " re f Q\n";
+        return {content + (colors == 1 ? "g " : colors == 3 ? "rg " : "k ") +
+                operands({area.x(), area.y(), area.width(), area.height()}) + " re f Q\n"};
     }
     if (!isOpaque(drawing))
         return {};
@@ -201,14 +210,14 @@ std::string lowerField(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, QPDFAn
     const std::string content = widget.getPageContentForAppearance(addXObject(page, "/FieldFx", drawing), rotate);
     if (!content.empty())
         pageObject.replaceKey("/Annots", others);
-    return content;
+    return {content, !content.empty()};
 }
 
 // Viewers draw form fields on top of the page, so one with a background would
 // hide the stamps placed over it. Draws those fields into the page instead, and
 // returns the content for that, to go below the stamps.
 std::string lowerFields(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, const QTransform &toDisplay,
-                        const QList<Stamp> &stamps) {
+                        const QList<Stamp> &stamps, const QMap<QPDFObjGen, int> &widgetUses) {
     std::string content;
     QList<QRectF> staying;
     for (QPDFAnnotationObjectHelper &annotation : page.getAnnotations()) {
@@ -222,15 +231,20 @@ std::string lowerFields(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, const
         // What stays on top of the page would cover a field that was over it,
         // so that field stays as well. Neighbors often overlap by a hair, which
         // doesn't count. A field on a layer stays too, as the layer may be hidden.
-        bool lower = object.isDictionaryOfType("", "/Widget") && !object.hasKey("/OC");
+        const bool widget = annotation.getSubtype() == "/Widget";
+        bool lower = widget && !object.hasKey("/OC");
         lower = lower && std::any_of(stamps.begin(), stamps.end(), [&](const Stamp &stamp) { return marks(stamp, shown); });
         lower = lower && std::none_of(staying.begin(), staying.end(), [&](const QRectF &other) {
             return other.intersects(area.adjusted(2, 2, -2, -2));
         });
-        const std::string lowered = lower ? lowerField(pdf, page, rotate, annotation, area) : std::string();
-        if (lowered.empty() && !annotation.getAppearanceDictionary().isNull())
+        if (lower) {
+            const auto field = lowerField(pdf, page, rotate, annotation, area, widgetUses.value(object.getObjGen()) > 1);
+            content += field.content;
+            if (field.removed)
+                continue;
+        }
+        if (widget || !annotation.getAppearanceDictionary().isNull())
             staying << area;
-        content += lowered;
     }
     return content;
 }
@@ -325,8 +339,12 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         pdf.pushInheritedAttributesToPage();
         auto pages = QPDFPageDocumentHelper(pdf).getAllPages();
         QList<Geometry> geometries;
-        for (auto &page : pages)
+        QMap<QPDFObjGen, int> widgetUses;
+        for (auto &page : pages) {
             geometries.append(geometry(page));
+            for (auto &widget : page.getAnnotations("/Widget"))
+                ++widgetUses[widget.getObjectHandle().getObjGen()];
+        }
 
         const QString overlayPath = work.filePath(QStringLiteral("overlay.pdf"));
         const QList<int> order = writeOverlay(overlayPath, geometries, stamps);
@@ -351,7 +369,7 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
             for (const Stamp &stamp : stamps)
                 if (stamp.page == index)
                     here << stamp;
-            const std::string fields = lowerFields(pdf, page, geometries.at(index).rotate, toDisplay, here);
+            const std::string fields = lowerFields(pdf, page, geometries.at(index).rotate, toDisplay, here, widgetUses);
             const std::string name = addXObject(page, "/SigFx", pdf.copyForeignObject(overlayPage.getFormXObjectForPage(false)));
 
             // Wrapping the original content in q … Q means a page that leaves
