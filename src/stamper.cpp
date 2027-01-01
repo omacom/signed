@@ -251,8 +251,8 @@ std::string lowerFields(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, const
 
 // Draws the stamps into a fresh PDF, one page per stamped source page, sized
 // to that page's displayed size. QPdfWriter at 72 DPI makes painter units
-// PDF points. Returns the source page index of each overlay page.
-QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const QList<Stamp> &stamps) {
+// PDF points. The map keeps the stamps in overlay page order.
+QMap<int, QList<Stamp>> writeOverlay(const QString &path, const QList<Geometry> &pages, const QList<Stamp> &stamps) {
     QMap<int, QList<Stamp>> byPage;
     for (const Stamp &stamp : stamps)
         if (stamp.page >= 0 && stamp.page < pages.size())
@@ -281,14 +281,12 @@ QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const
     painter.setRenderHint(QPainter::LosslessImageRendering);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
 
-    QList<int> order;
     for (auto it = byPage.cbegin(); it != byPage.cend(); ++it) {
-        if (!order.isEmpty()) {
+        if (it != byPage.cbegin()) {
             writer.setPageSize(pageSize(it.key()));
             if (!writer.newPage())
                 throw std::runtime_error(tr("Could not add a page to the signature overlay.").toStdString());
         }
-        order.append(it.key());
         for (const Stamp &stamp : it.value()) {
             if (!stamp.image.isNull())
                 painter.drawImage(stamp.rect, stamp.image);
@@ -297,7 +295,7 @@ QList<int> writeOverlay(const QString &path, const QList<Geometry> &pages, const
         }
     }
     painter.end();
-    return order;
+    return byPage;
 }
 
 }
@@ -347,7 +345,8 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
         }
 
         const QString overlayPath = work.filePath(QStringLiteral("overlay.pdf"));
-        const QList<int> order = writeOverlay(overlayPath, geometries, stamps);
+        const auto byPage = writeOverlay(overlayPath, geometries, stamps);
+        const auto order = byPage.keys();
 
         QPDF overlay;
         if (!order.isEmpty())
@@ -365,11 +364,7 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
             // The overlay goes from the bottom up, and the displayed page from the top down.
             const QTransform toDisplay = (QTransform(1, 0, 0, -1, 0, overlayHeight) * toPage).inverted();
 
-            QList<Stamp> here;
-            for (const Stamp &stamp : stamps)
-                if (stamp.page == index)
-                    here << stamp;
-            const std::string fields = lowerFields(pdf, page, geometries.at(index).rotate, toDisplay, here, widgetUses);
+            const std::string fields = lowerFields(pdf, page, geometries.at(index).rotate, toDisplay, byPage[index], widgetUses);
             const std::string name = addXObject(page, "/SigFx", pdf.copyForeignObject(overlayPage.getFormXObjectForPage(false)));
 
             // Wrapping the original content in q … Q means a page that leaves
