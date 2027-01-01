@@ -20,7 +20,7 @@ struct Stamp {
 // Writes a copy of a PDF with stamps laid over its pages. The original pages
 // are kept as they are; the stamps are drawn into a separate overlay PDF and
 // placed onto each page as a form XObject, so text stays text and nothing is
-// re-rendered.
+// re-rendered. A form field that would hide a stamp becomes part of its page.
 namespace Stamper {
 
 struct Result {
