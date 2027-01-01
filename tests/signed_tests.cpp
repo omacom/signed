@@ -69,6 +69,23 @@ QPDFObjectHandle box(double a, double b, double c, double d) {
         QPDFObjectHandle::newReal(c, 2), QPDFObjectHandle::newReal(d, 2)});
 }
 
+// Adds a field or a comment to a page. What it shows is drawn in an area of
+// 100 by 100 and fitted to its place.
+QPDFObjectHandle annotate(QPDF &pdf, QPDFPageObjectHelper &page, const std::string &entries,
+                          const QPDFObjectHandle &rect, const char *drawing) {
+    auto annotation = pdf.makeIndirectObject(QPDFObjectHandle::parse(&pdf, "<< /Type /Annot " + entries + " >>"));
+    annotation.replaceKey("/Rect", rect);
+    if (drawing) {
+        auto appearance = QPDFObjectHandle::newStream(&pdf, drawing);
+        appearance.getDict().replaceKey("/BBox", box(0, 0, 100, 100));
+        annotation.replaceKey("/AP", QPDFObjectHandle::newDictionary({{"/N", appearance}}));
+    }
+    if (!page.getObjectHandle().hasKey("/Annots"))
+        page.getObjectHandle().replaceKey("/Annots", QPDFObjectHandle::newArray());
+    page.getObjectHandle().getKey("/Annots").appendItem(annotation);
+    return annotation;
+}
+
 // A ring of solid color with a transparent middle: the ring shows where the
 // image landed, the hole shows transparency is kept.
 QImage ring(const QColor &color, int size) {
@@ -611,6 +628,116 @@ private slots:
         QCOMPARE(changed, 0);
 
         // Pages without stamps are untouched.
+        QCOMPARE(render(target, 0), render(source, 0));
+    }
+
+    void fieldsDontHideWhatIsPlacedOverThem_data() {
+        QTest::addColumn<int>("rotate");
+        QTest::addColumn<bool>("drawnByViewer");
+        for (int rotate : {0, 90, 180, 270})
+            QTest::addRow("rotate %d", rotate) << rotate << false;
+        QTest::newRow("drawn by the viewer") << 0 << true;
+    }
+
+    void fieldsDontHideWhatIsPlacedOverThem() {
+        QFETCH(int, rotate);
+        QFETCH(bool, drawnByViewer);
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        const QString target = dir.filePath("signed.pdf");
+        writeBasePdf(source, 2);
+
+        // Fields in the middle of the page, which stays put however the page
+        // is turned, one of them in the hole of the ring, and one in a corner.
+        editPdf(source, [&](QPDF &pdf, std::vector<QPDFPageObjectHelper> &pages) {
+            pages.at(0).getObjectHandle().replaceKey("/Rotate", QPDFObjectHandle::newInteger(rotate));
+            auto layer = pdf.makeIndirectObject(QPDFObjectHandle::parse("<< /Type /OCG /Name (Off) >>"));
+            pdf.getRoot().replaceKey("/OCProperties", QPDFObjectHandle::parse(&pdf,
+                "<< /OCGs [" + layer.unparse() + "] /D << /OFF [" + layer.unparse() + "] >> >>"));
+
+            const auto add = [&](const std::string &entries, const QPDFObjectHandle &rect, const char *drawing) {
+                return annotate(pdf, pages.at(0), "/Subtype /Widget " + entries, rect, drawing);
+            };
+            const auto middle = box(256, 346, 356, 446);
+            const char *green = "0 1 0 rg 0 0 100 100 re f";
+            add("/FT /Tx /T (covered) /V (A) /MK << /BG [0 1 0] >>", middle, green);
+            const auto seal = add("/FT /Sig /T (seal)", middle, green);
+            add("/FT /Tx /T (no drawing) /V (A) /MK << /BG [0 1 0] >>", middle, nullptr);
+            add("/FT /Tx /T (hidden) /F 2 /MK << /BG [0 1 0] >>", middle, green);
+            // Each of these stays for its own reason, so none lies over another.
+            add("/FT /Tx /T (hidden layer) /OC " + layer.unparse() + " /MK << /BG [0 1 0] >>", box(256, 346, 300, 446), green);
+            add("/FT /Tx /T (hole) /MK << /BG [0 1 0] >>", box(303, 393, 309, 399), green);
+            add("/FT /Tx /T (no background)", box(312, 346, 356, 446), "/Tx BMC 0 0 100 100 re S EMC");
+            add("/FT /Tx /T (corner) /MK << /BG [0 1 0] >>", box(10, 10, 50, 50), green);
+            // The second page shows the seal as well.
+            pages.at(1).getObjectHandle().replaceKey("/Annots", QPDFObjectHandle::newArray({seal}));
+
+            auto form = QPDFObjectHandle::parse(
+                "<< /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>");
+            form.replaceKey("/Fields", pages.at(0).getObjectHandle().getKey("/Annots").shallowCopy());
+            form.replaceKey("/NeedAppearances", QPDFObjectHandle::newBool(drawnByViewer));
+            pdf.getRoot().replaceKey("/AcroForm", form);
+        });
+
+        const QSizeF size = Stamper::pageSizes(source).at(0);
+        const QRect at(int(size.width()) / 2 - 15, int(size.height()) / 2 - 15, 30, 30);
+        Stamp red;
+        red.rect = at;
+        red.image = ring(Qt::red, 30);
+        const Stamper::Result result = Stamper::stamp(source, target, {red});
+        QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+        QVERIFY2(result.warning.isEmpty(), qPrintable(result.warning));
+
+        // The item is on top, and around it and through its transparent
+        // middle the page still looks the same, fields included.
+        const QImage before = render(source, 0);
+        const QImage after = render(target, 0);
+        QVERIFY(near(bounds(after, isRed), at));
+        QCOMPARE(after.pixelColor(at.center()), QColor(Qt::green));
+        int changed = 0;
+        for (int y = 0; y < after.height(); ++y)
+            for (int x = 0; x < after.width(); ++x)
+                if (!at.adjusted(-2, -2, 2, 2).contains(x, y) && after.pixel(x, y) != before.pixel(x, y))
+                    ++changed;
+        QCOMPARE(changed, 0);
+        QCOMPARE(render(target, 1), render(source, 1));
+
+        // Every field is still in the form with its value. Only what was in
+        // the way is off the page, or has lost the background the viewer draws.
+        QPDF signedPdf;
+        signedPdf.processFile(QFile::encodeName(target).constData());
+        const auto page = QPDFPageDocumentHelper(signedPdf).getAllPages().at(0).getObjectHandle();
+        const auto onPage = page.getKey("/Annots").getArrayAsVector();
+        QStringList fields;
+        for (auto &field : signedPdf.getRoot().getKey("/AcroForm").getKey("/Fields").getArrayAsVector()) {
+            const bool listed = std::any_of(onPage.begin(), onPage.end(),
+                                            [&](const auto &annotation) { return annotation.isSameObjectAs(field); });
+            fields << QString::fromStdString(field.getKey("/T").getUTF8Value() + (listed ? ": " : " off the page: ") +
+                                             field.getKey("/V").unparse() + " " + field.getKey("/MK").unparse());
+        }
+        const QString background = QStringLiteral(" << /BG [ 0 1 0 ] >>"), none = QStringLiteral(" << >>");
+        QCOMPARE(fields, QStringList({(drawnByViewer ? "covered: (A)" + none : "covered off the page: (A)" + background),
+                                      "seal off the page: null null", "no drawing: (A)" + none,
+                                      "hidden: null" + background, "hidden layer: null" + background,
+                                      "hole: null" + background, "no background: null null",
+                                      "corner: null" + background}));
+    }
+
+    // In the page, such a field would come out below what it covers now.
+    void fieldsOverACommentStay() {
+        QTemporaryDir dir;
+        const QString source = dir.filePath("source.pdf");
+        const QString target = dir.filePath("signed.pdf");
+        writeBasePdf(source, 1);
+        editPdf(source, [](QPDF &pdf, std::vector<QPDFPageObjectHelper> &pages) {
+            annotate(pdf, pages.at(0), "/Subtype /Square", box(256, 346, 356, 446), "0 0 1 rg 0 0 100 100 re f");
+            annotate(pdf, pages.at(0), "/Subtype /Widget /FT /Tx /T (name)", box(256, 346, 356, 446), "0 1 0 rg 0 0 100 100 re f");
+        });
+
+        Stamp red;
+        red.rect = QRectF(291, 381, 30, 30);
+        red.image = ring(Qt::red, 30);
+        QVERIFY(Stamper::stamp(source, target, {red}).error.isEmpty());
         QCOMPARE(render(target, 0), render(source, 0));
     }
 

@@ -78,7 +78,7 @@ First run: the Signature menu is empty and says "Add an image of your signature 
 - Arrow keys nudge the selected item 1 pt (Shift: 10 pt). Delete/Backspace removes it. Ctrl+D duplicates.
 - Text is black, in **Noto Sans** (always present on Omarchy via `noto-fonts`; Qt subsets and embeds it in the PDF). No font picker, no colors. While text is selected, the status line shows its size in points; `[` / `]` step it.
 - One text-layout contract: a text item's box is **derived** from its text and font size (`QFontMetricsF` at 72 DPI, in points), never stored independently. Both the QML view and the export lay out text through the same C++ function, so preview and PDF match. QML renders text at `fontSize × scale` pixels, not QML point sizes (which depend on display DPI).
-- Form fields in the PDF (AcroForm widgets) are rendered as part of the page but not editable. Since the overlay is page content, a filled form widget could paint over a placed item; we note it and don't fight it in v1.
+- Form fields in the PDF (AcroForm widgets) are rendered as part of the page but not editable. Since the overlay is page content and viewers draw widgets over that, saving draws a widget that would hide a placed item into the page first, and takes it off that page's list. The field stays in the form with its value.
 
 ## Saving
 

@@ -9,15 +9,20 @@
 #include <QPdfWriter>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QTransform>
 
+#include <qpdf/Pl_QPDFTokenizer.hh>
 #include <qpdf/QPDF.hh>
+#include <qpdf/QPDFFormFieldObjectHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/QPDFWriter.hh>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <set>
 
 #include "textlayout.h"
 
@@ -75,7 +80,7 @@ Geometry geometry(QPDFPageObjectHelper &page) {
 // drawn top-down by Qt) onto the source page so that the overlay's top-left is
 // the displayed page's top-left. Display (dx, dy) is overlay (ox, H - oy);
 // each case undoes the page's clockwise /Rotate.
-QString placement(const Geometry &g, double overlayHeight) {
+QTransform placement(const Geometry &g, double overlayHeight) {
     double a, b, c, d, e, f;
     const double h = overlayHeight;
     switch (g.rotate) {
@@ -84,8 +89,15 @@ QString placement(const Geometry &g, double overlayHeight) {
     case 270: a = 0;  b = -1; c = 1;  d = 0;  e = g.urx - h; f = g.ury;     break;
     default:  a = 1;  b = 0;  c = 0;  d = 1;  e = g.llx;     f = g.ury - h; break;
     }
-    auto n = [](double v) { return QString::number(v, 'f', 4); };
-    return QStringLiteral("%1 %2 %3 %4 %5 %6").arg(n(a), n(b), n(c), n(d), n(e), n(f));
+    return QTransform(a, b, c, d, e, f);
+}
+
+// Numbers as page content takes them, which is never with an exponent.
+std::string operands(const QList<double> &values) {
+    QStringList numbers;
+    for (double value : values)
+        numbers << QString::number(value, 'f', 4);
+    return numbers.join(QLatin1Char(' ')).toStdString();
 }
 
 QList<Geometry> readGeometry(QPDF &pdf) {
@@ -105,6 +117,122 @@ QString describe(const std::exception &e) {
     if (message.contains(QLatin1String("password"), Qt::CaseInsensitive))
         return tr("This PDF is password protected.");
     return message;
+}
+
+// Adds a form XObject to a page under a name of its own. Resources may be
+// shared between pages, so the page gets its own dictionaries first.
+std::string addXObject(QPDFPageObjectHelper &page, const std::string &prefix, QPDFObjectHandle form) {
+    QPDFObjectHandle pageObject = page.getObjectHandle();
+    QPDFObjectHandle resources = pageObject.getKey("/Resources");
+    resources = resources.isDictionary() ? resources.shallowCopy() : QPDFObjectHandle::newDictionary();
+    QPDFObjectHandle xobjects = resources.getKey("/XObject");
+    xobjects = xobjects.isDictionary() ? xobjects.shallowCopy() : QPDFObjectHandle::newDictionary();
+    int suffix = 0;
+    const std::string name = resources.getUniqueResourceName(prefix, suffix);
+    xobjects.replaceKey(name, form);
+    resources.replaceKey("/XObject", xobjects);
+    pageObject.replaceKey("/Resources", resources);
+    return name;
+}
+
+// Whether a field's drawing can hide what's below it: filled areas, pictures,
+// and drawings within it can, lines and letters can't.
+bool isOpaque(QPDFObjectHandle drawing) {
+    struct : QPDFObjectHandle::TokenFilter {
+        bool found = false;
+        void handleToken(const QPDFTokenizer::Token &token) override {
+            static const std::set<std::string> opaque{"f", "F", "f*", "B", "B*", "b", "b*", "sh", "BI", "Do"};
+            found = found || (token.isWord() && opaque.contains(token.getValue()));
+        }
+    } operators;
+    Pl_QPDFTokenizer tokens("field", &operators);
+    return drawing.pipeStreamData(&tokens, 0, qpdf_dl_specialized, true) && operators.found;
+}
+
+// Whether a stamp draws anything in an area of the displayed page. The empty
+// corners of a signature often reach into the next field.
+bool marks(const Stamp &stamp, const QRectF &area) {
+    if (stamp.image.isNull())
+        return area.intersects({stamp.rect.topLeft(), TextLayout::size(stamp.text, stamp.fontSize)});
+    const QTransform toImage = QTransform::fromTranslate(-stamp.rect.x(), -stamp.rect.y()) *
+        QTransform::fromScale(stamp.image.width() / stamp.rect.width(), stamp.image.height() / stamp.rect.height());
+    const QRect pixels = toImage.mapRect(area).toAlignedRect().intersected(stamp.image.rect());
+    for (int y = pixels.top(); y <= pixels.bottom(); ++y)
+        for (int x = pixels.left(); x <= pixels.right(); ++x)
+            if (qAlpha(stamp.image.pixel(x, y)))
+                return true;
+    return false;
+}
+
+// Takes what hides the stamps out of a field, and returns the content that draws
+// it into the page instead. Empty if there's nothing of that kind.
+std::string lowerField(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, QPDFAnnotationObjectHelper &widget,
+                       const QRectF &area) {
+    QPDFObjectHandle field = widget.getObjectHandle();
+    QPDFObjectHandle drawing = widget.getAppearanceStream("/N");
+    const QPDFObjectHandle redraw = pdf.getRoot().getKey("/AcroForm").getKeyIfDict("/NeedAppearances");
+    if (!drawing.isStream() ||
+        (redraw.isBool() && redraw.getBoolValue() && QPDFFormFieldObjectHelper(field).getFieldType() != "/Sig")) {
+        // The viewer draws the value itself, so only the background moves.
+        QPDFObjectHandle look = field.getKey("/MK");
+        const QPDFObjectHandle background = look.getKeyIfDict("/BG");
+        const int colors = background.isArray() ? background.getArrayNItems() : 0;
+        if (colors != 1 && colors != 3 && colors != 4)
+            return {};
+        std::string content = "q ";
+        for (const QPDFObjectHandle &color : background.getArrayAsVector())
+            content += color.unparseResolved() + " ";
+        look = look.shallowCopy();
+        look.removeKey("/BG");
+        field.replaceKey("/MK", look);
+        return content + (colors == 1 ? "g " : colors == 3 ? "rg " : "k ") +
+               operands({area.x(), area.y(), area.width(), area.height()}) + " re f Q\n";
+    }
+    if (!isOpaque(drawing))
+        return {};
+
+    // Only this page lets go of the field. Others may show it too, and it stays
+    // in the form with its value.
+    QPDFObjectHandle pageObject = page.getObjectHandle();
+    QPDFObjectHandle others = QPDFObjectHandle::newArray();
+    for (const QPDFObjectHandle &annotation : pageObject.getKey("/Annots").getArrayAsVector())
+        if (!annotation.isSameObjectAs(field))
+            others.appendItem(annotation);
+    const std::string content = widget.getPageContentForAppearance(addXObject(page, "/FieldFx", drawing), rotate);
+    if (!content.empty())
+        pageObject.replaceKey("/Annots", others);
+    return content;
+}
+
+// Viewers draw form fields on top of the page, so one with a background would
+// hide the stamps placed over it. Draws those fields into the page instead, and
+// returns the content for that, to go below the stamps.
+std::string lowerFields(QPDF &pdf, QPDFPageObjectHelper &page, int rotate, const QTransform &toDisplay,
+                        const QList<Stamp> &stamps) {
+    std::string content;
+    QList<QRectF> staying;
+    for (QPDFAnnotationObjectHelper &annotation : page.getAnnotations()) {
+        if (annotation.getFlags() & (an_invisible | an_hidden | an_no_view))
+            continue;
+        const QPDFObjectHandle object = annotation.getObjectHandle();
+        const auto r = annotation.getRect();
+        const QRectF area = QRectF(QPointF(r.llx, r.lly), QPointF(r.urx, r.ury)).normalized();
+        const QRectF shown = toDisplay.mapRect(area);
+
+        // What stays on top of the page would cover a field that was over it,
+        // so that field stays as well. Neighbors often overlap by a hair, which
+        // doesn't count. A field on a layer stays too, as the layer may be hidden.
+        bool lower = object.isDictionaryOfType("", "/Widget") && !object.hasKey("/OC");
+        lower = lower && std::any_of(stamps.begin(), stamps.end(), [&](const Stamp &stamp) { return marks(stamp, shown); });
+        lower = lower && std::none_of(staying.begin(), staying.end(), [&](const QRectF &other) {
+            return other.intersects(area.adjusted(2, 2, -2, -2));
+        });
+        const std::string lowered = lower ? lowerField(pdf, page, rotate, annotation, area) : std::string();
+        if (lowered.empty() && !annotation.getAppearanceDictionary().isNull())
+            staying << area;
+        content += lowered;
+    }
+    return content;
 }
 
 // Draws the stamps into a fresh PDF, one page per stamped source page, sized
@@ -215,28 +343,22 @@ Result stamp(const QString &source, const QString &target, const QList<Stamp> &s
             QPDFPageObjectHelper &overlayPage = overlayPages.at(i);
             const double overlayHeight = rectangle(overlayPage.getMediaBox()).ury - rectangle(overlayPage.getMediaBox()).lly;
 
-            QPDFObjectHandle form = pdf.copyForeignObject(overlayPage.getFormXObjectForPage(false));
+            const QTransform toPage = placement(geometries.at(index), overlayHeight);
+            // The overlay goes from the bottom up, and the displayed page from the top down.
+            const QTransform toDisplay = (QTransform(1, 0, 0, -1, 0, overlayHeight) * toPage).inverted();
 
-            // Resources may be shared between pages; give this page its own
-            // dictionaries before adding the overlay to them.
-            QPDFObjectHandle pageObject = page.getObjectHandle();
-            QPDFObjectHandle resources = pageObject.getKey("/Resources");
-            resources = resources.isDictionary() ? resources.shallowCopy() : QPDFObjectHandle::newDictionary();
-            QPDFObjectHandle xobjects = resources.getKey("/XObject");
-            xobjects = xobjects.isDictionary() ? xobjects.shallowCopy() : QPDFObjectHandle::newDictionary();
-            int suffix = 0;
-            const std::string name = resources.getUniqueResourceName("/SigFx", suffix);
-            xobjects.replaceKey(name, form);
-            resources.replaceKey("/XObject", xobjects);
-            pageObject.replaceKey("/Resources", resources);
+            QList<Stamp> here;
+            for (const Stamp &stamp : stamps)
+                if (stamp.page == index)
+                    here << stamp;
+            const std::string fields = lowerFields(pdf, page, geometries.at(index).rotate, toDisplay, here);
+            const std::string name = addXObject(page, "/SigFx", pdf.copyForeignObject(overlayPage.getFormXObjectForPage(false)));
 
             // Wrapping the original content in q … Q means a page that leaves
             // the graphics state changed can't move or skew the overlay.
             page.addPageContents(QPDFObjectHandle::newStream(&pdf, "q\n"), true);
-            const QString content = QStringLiteral("\nQ\nq %1 cm %2 Do Q\n")
-                                        .arg(placement(geometries.at(index), overlayHeight),
-                                             QString::fromStdString(name));
-            page.addPageContents(QPDFObjectHandle::newStream(&pdf, content.toStdString()), false);
+            const std::string matrix = operands({toPage.m11(), toPage.m12(), toPage.m21(), toPage.m22(), toPage.dx(), toPage.dy()});
+            page.addPageContents(QPDFObjectHandle::newStream(&pdf, "\nQ\n" + fields + "q " + matrix + " cm " + name + " Do Q\n"), false);
         }
 
         QPDFWriter writer(pdf, QFile::encodeName(output.fileName()).constData());
