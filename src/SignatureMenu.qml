@@ -12,6 +12,7 @@ Popup {
     signal picked(string name)
     signal deleteRequested(string name)
     signal addRequested()
+    signal drawRequested()
 
     width: 340
     padding: 8
@@ -36,14 +37,16 @@ Popup {
         focus: true
 
         Keys.onUpPressed: menu.highlighted = Math.max(0, menu.highlighted - 1)
-        Keys.onDownPressed: menu.highlighted = Math.min(list.count, menu.highlighted + 1)
+        Keys.onDownPressed: menu.highlighted = Math.min(list.count + 1, menu.highlighted + 1)
         Keys.onReturnPressed: activate()
         Keys.onEnterPressed: activate()
         function activate() {
             if (menu.highlighted < list.count)
                 menu.picked(backend.signatures.data(backend.signatures.index(menu.highlighted, 0), Qt.UserRole + 1));
-            else
+            else if (menu.highlighted === list.count)
                 menu.addRequested();
+            else
+                menu.drawRequested();
         }
 
         Column {
@@ -55,7 +58,7 @@ Popup {
                 visible: list.count === 0
                 width: parent.width
                 padding: 10
-                text: qsTr("Add an image of your signature — a scan or a photo of it on white paper.")
+                text: qsTr("Add an image of your signature, or draw it with a pen, a finger, or the mouse.")
                 wrapMode: Text.WordWrap
                 color: "#b8b8bc"
                 font.pixelSize: 13
@@ -147,6 +150,26 @@ Popup {
                     x: 12
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("+ Add signature…")
+                    color: menu.accent
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 40
+                radius: Math.min(8, theme.radius)
+                color: menu.highlighted === list.count + 1 ? "#2c2c2f" : "transparent"
+                HoverHandler {
+                    cursorShape: Qt.PointingHandCursor
+                    onHoveredChanged: if (hovered) menu.highlighted = list.count + 1
+                }
+                TapHandler { onTapped: menu.drawRequested() }
+                Label {
+                    x: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("+ Draw signature…")
                     color: menu.accent
                     font.pixelSize: 13
                     font.weight: Font.DemiBold

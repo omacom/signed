@@ -30,7 +30,7 @@ add_executable(signed src/main.cpp src/resources.qrc)
 target_link_libraries(signed PRIVATE signed_core)
 
 enable_testing()
-add_executable(signed_tests tests/signed_tests.cpp)
+add_executable(signed_tests tests/signed_tests.cpp src/resources.qrc)
 target_link_libraries(signed_tests PRIVATE signed_core Qt6::Test)
 add_test(NAME signed_tests COMMAND signed_tests)
 set_tests_properties(signed_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)

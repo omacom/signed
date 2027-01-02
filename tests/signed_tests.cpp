@@ -10,6 +10,13 @@
 #include <QPainter>
 #include <QProcess>
 #include <QPdfWriter>
+#include <QPointingDevice>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTabletEvent>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -22,9 +29,12 @@
 
 #include "backend.h"
 #include "items.h"
+#include "pageprovider.h"
+#include "signaturepad.h"
 #include "signatures.h"
 #include "signer.h"
 #include "stamper.h"
+#include "textitem.h"
 #include "textlayout.h"
 #include "theme.h"
 #include "translator.h"
@@ -119,6 +129,46 @@ bool near(const QRect &actual, const QRect &expected) {
     return std::abs(actual.left() - expected.left()) <= 1 && std::abs(actual.top() - expected.top()) <= 1 &&
            std::abs(actual.right() - expected.right()) <= 1 && std::abs(actual.bottom() - expected.bottom()) <= 1;
 }
+
+// A pen event as the compositor's tablet protocol delivers one: to the window.
+void pen(QWindow *window, QEvent::Type type, const QPointF &at, qreal pressure, bool eraser = false) {
+    static const QPointingDevice tip("pen", 101, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
+                                     QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 1);
+    static const QPointingDevice end("eraser", 102, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Eraser,
+                                     QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1, 1);
+    QTabletEvent event(type, eraser ? &end : &tip, at, window->mapToGlobal(at), pressure, 0, 0, 0, 0, 0, Qt::NoModifier,
+                       type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
+                       type == QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+    QCoreApplication::sendEvent(window, &event);
+}
+
+void penLine(QWindow *window, const QPointF &from, const QPointF &to, qreal pressure, bool eraser = false) {
+    pen(window, QEvent::TabletPress, from, pressure, eraser);
+    for (int i = 1; i <= 20; ++i)
+        pen(window, QEvent::TabletMove, from + (to - from) * i / 20, pressure, eraser);
+    pen(window, QEvent::TabletRelease, to, 0, eraser);
+}
+
+// How many rows of a horizontal stroke's image are ink, halfway along it.
+int thickness(const QImage &image) {
+    int rows = 0;
+    for (int y = 0; y < image.height(); ++y)
+        rows += image.pixelColor(image.width() / 2, y).alpha() > 128;
+    return rows;
+}
+
+// A window with nothing but a pad in it.
+struct PadWindow {
+    PadWindow() {
+        window.resize(400, 200);
+        pad.setParentItem(window.contentItem());
+        pad.setSize(QSizeF(400, 200));
+        pad.reset();
+        window.show();
+    }
+    QQuickWindow window;
+    SignaturePad pad;
+};
 
 // The folder of the app's sources, where its catalogs live.
 QString sourceFolder() {
@@ -739,6 +789,164 @@ private slots:
         QVERIFY(writer.write(image));
 
         QCOMPARE(SignatureLibrary::load(path).size(), QSize(40, 120));
+    }
+
+    // --- drawing ---
+
+    void penPressureSetsTheWidth() {
+        PadWindow w;
+        QVERIFY(QTest::qWaitForWindowExposed(&w.window));
+        QVERIFY(w.pad.image().isNull());
+        penLine(&w.window, {50, 100}, {350, 100}, 0.1);
+        const int light = thickness(w.pad.image());
+        w.pad.clear();
+        penLine(&w.window, {50, 100}, {350, 100}, 0.9);
+        const int firm = thickness(w.pad.image());
+        QVERIFY2(light > 0 && firm > light * 2, qPrintable(QString("%1 %2").arg(light).arg(firm)));
+        QCOMPARE(w.pad.strokes().size(), 1);
+
+        // What's saved is ink on transparency, which the library only crops.
+        const QImage ink = SignatureLibrary::removeBackground(w.pad.image(), 0.25);
+        QVERIFY(ink.width() > 850);
+        QCOMPARE(ink.pixelColor(0, 0).alpha(), 0);
+        QVERIFY(ink.pixelColor(ink.width() / 2, ink.height() / 2).value() < 40);
+    }
+
+    void aTapDrawsADot() {
+        PadWindow w;
+        QVERIFY(QTest::qWaitForWindowExposed(&w.window));
+        pen(&w.window, QEvent::TabletPress, {100, 100}, 0.5);
+        pen(&w.window, QEvent::TabletRelease, {100, 100}, 0);
+        QVERIFY(!w.pad.image().isNull());
+        QVERIFY(!SignatureLibrary::removeBackground(w.pad.image(), 0.25).isNull());
+    }
+
+    void fingerAndMouseDraw() {
+        PadWindow w;
+        QVERIFY(QTest::qWaitForWindowExposed(&w.window));
+        std::unique_ptr<QPointingDevice> screen(QTest::createTouchDevice());
+        QTest::touchEvent(&w.window, screen.get()).press(1, QPoint(50, 50));
+        QTest::touchEvent(&w.window, screen.get()).move(1, QPoint(150, 60)).press(2, QPoint(300, 150));
+        QTest::touchEvent(&w.window, screen.get()).move(1, QPoint(200, 90)).move(2, QPoint(320, 150));
+        QTest::touchEvent(&w.window, screen.get()).release(1, QPoint(200, 90)).release(2, QPoint(320, 150));
+        // The second finger adds nothing.
+        QCOMPARE(w.pad.strokes().size(), 1);
+        QVERIFY(w.pad.strokes().first().size() >= 2);
+
+        QTest::mousePress(&w.window, Qt::LeftButton, {}, QPoint(20, 150));
+        QTest::mouseMove(&w.window, QPoint(60, 160));
+        QTest::mouseRelease(&w.window, Qt::LeftButton, {}, QPoint(60, 160));
+        QCOMPARE(w.pad.strokes().size(), 2);
+    }
+
+    void aRestingPalmDoesNotDraw() {
+        PadWindow w;
+        QVERIFY(QTest::qWaitForWindowExposed(&w.window));
+        std::unique_ptr<QPointingDevice> screen(QTest::createTouchDevice());
+        // The palm lands first, then the pen: only the pen's stroke stays.
+        QTest::touchEvent(&w.window, screen.get()).press(1, QPoint(300, 180));
+        QCOMPARE(w.pad.strokes().size(), 1);
+        penLine(&w.window, {50, 50}, {200, 50}, 0.5);
+        QTest::touchEvent(&w.window, screen.get()).move(1, QPoint(320, 190));
+        QTest::touchEvent(&w.window, screen.get()).release(1, QPoint(320, 190));
+        QCOMPARE(w.pad.strokes().size(), 1);
+        QVERIFY(w.pad.strokes().first().first().at.y() < 60);
+        // And one that lands between strokes.
+        QTest::touchEvent(&w.window, screen.get()).press(1, QPoint(300, 180));
+        QTest::touchEvent(&w.window, screen.get()).release(1, QPoint(300, 180));
+        QCOMPARE(w.pad.strokes().size(), 1);
+    }
+
+    void eraserAndUndo() {
+        PadWindow w;
+        QVERIFY(QTest::qWaitForWindowExposed(&w.window));
+        penLine(&w.window, {50, 50}, {350, 50}, 0.5);
+        penLine(&w.window, {50, 150}, {350, 150}, 0.5);
+        penLine(&w.window, {200, 130}, {200, 170}, 0.5, true);
+        QCOMPARE(w.pad.strokes().size(), 1);
+        QCOMPARE(w.pad.strokes().first().first().at.y(), 50.0);
+        w.pad.undo();
+        QCOMPARE(w.pad.strokes().size(), 2);
+        w.pad.clear();
+        QVERIFY(w.pad.empty());
+        w.pad.undo();
+        w.pad.undo();
+        w.pad.undo();
+        QVERIFY(w.pad.empty());
+        QVERIFY(!w.pad.canUndo());
+    }
+
+    // The whole way in the real window: P, sign with the pen, Enter, and the
+    // signature is saved and on the page.
+    void drawnSignatureLandsOnThePage() {
+        QTemporaryDir dir;
+        writeBasePdf(dir.filePath("lease.pdf"), 1);
+        writeFile(dir.filePath("language"), "en");
+        QSettings settings(dir.filePath("settings.ini"), QSettings::IniFormat);
+        SignatureLibrary library(dir.filePath("signatures"));
+        QImage taken(4, 4, QImage::Format_ARGB32);
+        taken.fill(Qt::black);
+        QCOMPARE(library.add("Signature", taken), QString());
+        auto *pages = new PageProvider();
+        Backend backend(nullptr, pages, &library, &settings);
+        Theme theme;
+        Translator translator(dir.filePath("language"));
+
+        QQuickStyle::setStyle("Material");
+        qmlRegisterType<TextItem>("Signed", 1, 0, "TextItem");
+        qmlRegisterType<SignaturePad>("Signed", 1, 0, "SignaturePad");
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&warnings](const QList<QQmlError> &errors) {
+            for (const QQmlError &error : errors)
+                warnings << error.toString();
+        });
+        engine.addImageProvider("pages", pages);
+        engine.addImageProvider("items", new FunctionImageProvider([&](const QString &id) { return backend.items()->image(id.toInt()); }));
+        engine.addImageProvider("preview", new FunctionImageProvider([&](const QString &id) { return backend.previewImage(id); }));
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(backend.openUrl(QUrl::fromLocalFile(dir.filePath("lease.pdf"))));
+
+        QTest::keyClick(window, Qt::Key_P);
+        SignaturePad *pad = nullptr;
+        const auto find = [&](auto &&self, QQuickItem *item) -> void {
+            if (auto *found = qobject_cast<SignaturePad *>(item))
+                pad = found;
+            for (QQuickItem *child : item->childItems())
+                self(self, child);
+        };
+        find(find, window->contentItem());
+        QVERIFY(pad);
+        QTRY_VERIFY(pad->isVisible() && pad->width() > 500);
+
+        // Nothing is drawn yet, so there is nothing to save.
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(pad->isVisible());
+
+        const QPointF corner = pad->mapToScene({0, 0});
+        penLine(window, corner + QPointF(100, 100), corner + QPointF(300, 60), 0.5);
+        penLine(window, corner + QPointF(300, 60), corner + QPointF(400, 110), 0.5);
+        QCOMPARE(pad->strokes().size(), 2);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(pad->strokes().size(), 1);
+        penLine(window, corner + QPointF(300, 60), corner + QPointF(400, 110), 0.5);
+        if (qEnvironmentVariableIsSet("SIGNED_TEST_SHOT"))
+            window->grabWindow().save(qEnvironmentVariable("SIGNED_TEST_SHOT"));
+        QTest::keyClick(window, Qt::Key_Return);
+
+        QVERIFY(!pad->isVisible());
+        // The name was free, so the signature that was there is untouched.
+        QVERIFY(library.contains("Signature 2"));
+        QCOMPARE(library.image("Signature").size(), QSize(4, 4));
+        QCOMPARE(backend.items()->count(), 1);
+        QCOMPARE(backend.lastSignature(), QString("Signature 2"));
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
     }
 
     void libraryAddsListsAndRemoves() {

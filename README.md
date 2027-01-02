@@ -23,6 +23,10 @@ Choose **Add signature…** in the Signature menu, or drop an image on the windo
 
 Signatures are saved as PNGs in `~/.local/share/signed/signatures/` (under `$XDG_DATA_HOME` if set), named after the signature. Deleting one from the menu doesn't affect anything already placed.
 
+### Draw a signature
+
+Press *P*, or choose **Draw signature…** in the Signature menu, and sign on the pad with a pen, a finger, or the mouse. The line gets thicker as you press the pen harder, and the pen's eraser end removes the strokes it touches. While you use the pen, a hand resting on the screen doesn't draw. Undo one stroke with **Undo** (*Ctrl+Z*), or start again with **Clear** (*Delete*). The name is filled in for you, so you can sign without a keyboard. *Enter* saves the signature and places it on the page.
+
 ## Digital seal
 
 A signature can also seal the copies you save with it. Sealing is off by default; turn it on when you add the signature, under **Digital seal**:
@@ -62,6 +66,7 @@ To teach your coding agents about Signed, run `signed skill install`. It copies 
 | *Ctrl+S* | Save a signed copy |
 | *S* | Place the last-used signature |
 | *Shift+S* | Open the signature menu |
+| *P* | Draw a signature with a pen, a finger, or the mouse |
 | *T* | Place text |
 | *D* | Place today's date |
 | *Enter* | Edit the selected text |
@@ -82,7 +87,6 @@ Letter keys do nothing while you're typing.
 
 - Password-protected PDFs can't be opened.
 - Form fields aren't filled in as fields; place text over them instead.
-- Signatures come from images; there's no drawing with the mouse.
 - A digital seal is self-signed: it shows the file is unchanged, but it isn't a qualified electronic signature (QES).
 
 ## Requirements
