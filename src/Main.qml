@@ -172,6 +172,10 @@ ApplicationWindow {
         pendingPoint = backend.hasDocument ? insertPoint() : null;
         signatureMenu.open();
     }
+    function drawSignature() {
+        backend.startDrawing();
+        addSignature.openDrawing();
+    }
     function goToPage(page) {
         if (page < 0 || page >= backend.pageCount)
             return;
@@ -261,6 +265,7 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Save]; context: Qt.ApplicationShortcut; enabled: backend.hasDocument && !win.blocked; onActivated: { win.finishEditing(); backend.save(); } }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: win.canEdit; onActivated: win.placeLastSignature() }
     Shortcut { sequence: "Shift+S"; context: Qt.ApplicationShortcut; enabled: !win.typing && !win.blocked; onActivated: win.openSignatureMenu() }
+    Shortcut { sequence: "P"; context: Qt.ApplicationShortcut; enabled: !win.typing && !win.blocked; onActivated: { win.pendingPoint = backend.hasDocument ? win.insertPoint() : null; win.drawSignature(); } }
     Shortcut { sequence: "T"; context: Qt.ApplicationShortcut; enabled: win.canEdit; onActivated: win.placeText() }
     Shortcut { sequence: "D"; context: Qt.ApplicationShortcut; enabled: win.canEdit; onActivated: win.placeDate() }
     Shortcut { sequences: ["Return", "Enter"]; context: Qt.ApplicationShortcut; enabled: win.canEdit && win.selected >= 0; onActivated: win.startEditing(win.selected) }
@@ -643,6 +648,10 @@ ApplicationWindow {
             close();
             backend.chooseSignatureImage();
         }
+        onDrawRequested: {
+            close();
+            win.drawSignature();
+        }
         onDeleteRequested: (name) => {
             close();
             confirm.ask(qsTr("Delete “%1”?").arg(name),
@@ -695,7 +704,8 @@ ApplicationWindow {
                             [qsTr("Arrows"), qsTr("Nudge 1 pt (Shift: 10 pt)"), "Ctrl+Shift+Z", qsTr("Redo")],
                             ["[ / ]", qsTr("Smaller / larger"), "Esc", qsTr("Deselect / stop editing")],
                             ["Ctrl+D", qsTr("Duplicate"), "Q", qsTr("Quit")],
-                            ["Delete", qsTr("Remove item"), "?", qsTr("This list")]
+                            ["Delete", qsTr("Remove item"), "P", qsTr("Draw signature")],
+                            ["?", qsTr("This list"), "", ""]
                         ]
                         delegate: Repeater {
                             required property var modelData

@@ -3,15 +3,17 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Shapes
+import Signed
 
-// Turns a chosen picture into a named signature: shows the picture beside the
-// result with the paper removed, a threshold to tune it, a name, and an
-// optional digital seal.
+// Turns a chosen picture or a drawing into a named signature. A picture is shown
+// beside the result with the paper removed, with a threshold to tune it; a
+// drawing gets a pad to sign on. Both take a name and an optional digital seal.
 Rectangle {
     id: dialog
 
     property color accent: "#FFD60A"
     property color accentForeground: "black"
+    property bool drawing: false       // signing on the pad rather than using a picture
     property string error: ""
     property var certs: []             // the database's certificates: {id, name, organization}
     property string certId: ""         // "" is no seal, "new" makes a certificate on save
@@ -25,6 +27,18 @@ Rectangle {
     signal saved(string name)
 
     function open() {
+        drawing = false;
+        show();
+        nameField.forceActiveFocus();
+        nameField.selectAll();
+    }
+    function openDrawing() {
+        drawing = true;
+        pad.reset();
+        show();
+        pad.forceActiveFocus();
+    }
+    function show() {
         error = "";
         importError = "";
         threshold.value = 0.25;
@@ -35,8 +49,6 @@ Rectangle {
         certChosen = false;
         refreshCerts(backend.signatureKey(backend.previewName));
         visible = true;
-        nameField.forceActiveFocus();
-        nameField.selectAll();
     }
     function close() {
         visible = false;
@@ -51,6 +63,10 @@ Rectangle {
         certBox.currentIndex = certChoices.findIndex(choice => choice.id === id);
     }
     function save() {
+        if (drawing && backend.previewEmpty) {
+            error = qsTr("Draw your signature first.");
+            return;
+        }
         const name = nameField.text.trim();
         const invalid = backend.signatures.validateName(name);
         if (invalid !== "") {
@@ -77,7 +93,8 @@ Rectangle {
 
     Rectangle {
         anchors.centerIn: parent
-        width: 620
+        // Room for a whole signature at the size a hand writes it.
+        width: dialog.drawing ? Math.min(900, dialog.width - 48) : 620
         height: layout.implicitHeight + 48
         radius: theme.radius
         color: "#1c1c1e"
@@ -88,16 +105,63 @@ Rectangle {
             anchors.margins: 24
             spacing: 0
 
-            Label { text: qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
+            Label { text: dialog.drawing ? qsTr("Draw signature") : qsTr("Add signature"); color: "white"; font.pixelSize: 17; font.weight: Font.DemiBold }
             Label {
                 Layout.topMargin: 4
                 Layout.bottomMargin: 18
-                text: qsTr("Use a scan or a well-lit photo of your signature on white paper.")
+                text: dialog.drawing ? qsTr("Sign with a pen, a finger, or the mouse.") : qsTr("Use a scan or a well-lit photo of your signature on white paper.")
                 color: "#b8b8bc"
                 font.pixelSize: 13
             }
 
+            Rectangle {
+                visible: dialog.drawing
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(130, Math.min(320, dialog.height - 400))
+                radius: Math.min(8, theme.radius)
+                color: "white"
+                clip: true
+
+                // The line to sign on. It isn't part of the signature.
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: 32
+                    y: Math.round(parent.height * 0.74)
+                    height: 1
+                    color: "#c8c8cc"
+                }
+                SignaturePad {
+                    id: pad
+                    anchors.fill: parent
+                    // The pad reads the pen ahead of everything else, so it
+                    // stands back while something covers it.
+                    enabled: dialog.drawing && !passwordDialog.visible && !certBox.popup.visible
+                    onPressed: forceActiveFocus()
+                    onChanged: {
+                        if (!dialog.drawing)
+                            return;
+                        dialog.error = "";
+                        backend.setDrawing(image());
+                    }
+                    Keys.onPressed: (event) => {
+                        if (event.matches(StandardKey.Undo))
+                            undo();
+                        else if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace)
+                            clear();
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (!backend.previewEmpty)
+                                dialog.save();
+                        } else
+                            return;
+                        event.accepted = true;
+                    }
+                    HoverHandler { cursorShape: Qt.CrossCursor }
+                }
+            }
+
             RowLayout {
+                visible: !dialog.drawing
                 spacing: 14
                 Layout.fillWidth: true
 
@@ -110,7 +174,7 @@ Rectangle {
                     Image {
                         anchors.fill: parent
                         anchors.margins: 8
-                        source: dialog.visible ? "image://preview/source/" + backend.previewRevision : ""
+                        source: dialog.visible && !dialog.drawing ? "image://preview/source/" + backend.previewRevision : ""
                         fillMode: Image.PreserveAspectFit
                         cache: false
                         mipmap: true
@@ -142,7 +206,7 @@ Rectangle {
                     Image {
                         anchors.fill: parent
                         anchors.margins: 12
-                        source: dialog.visible && !backend.previewEmpty ? "image://preview/result/" + backend.previewRevision : ""
+                        source: dialog.visible && !dialog.drawing && !backend.previewEmpty ? "image://preview/result/" + backend.previewRevision : ""
                         fillMode: Image.PreserveAspectFit
                         cache: false
                         mipmap: true
@@ -158,12 +222,14 @@ Rectangle {
             }
 
             Label {
+                visible: !dialog.drawing
                 Layout.topMargin: 18
                 text: qsTr("Paper threshold")
                 color: "#b8b8bc"
                 font.pixelSize: 12
             }
             RowLayout {
+                visible: !dialog.drawing
                 Layout.fillWidth: true
                 spacing: 8
                 Label { text: qsTr("Less"); color: "#8e8e93"; font.pixelSize: 12 }
@@ -181,7 +247,7 @@ Rectangle {
             TextField {
                 id: nameField
                 Layout.fillWidth: true
-                Layout.topMargin: 10
+                Layout.topMargin: dialog.drawing ? 18 : 10
                 placeholderText: qsTr("Name")
                 Material.roundedScale: theme.radius
                 onTextChanged: {
@@ -277,6 +343,21 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 10
                 BarButton {
+                    visible: dialog.drawing
+                    text: qsTr("Undo")
+                    enabled: pad.canUndo
+                    accent: dialog.accent
+                    onClicked: pad.undo()
+                }
+                BarButton {
+                    visible: dialog.drawing
+                    text: qsTr("Clear")
+                    enabled: !pad.empty
+                    accent: dialog.accent
+                    onClicked: pad.clear()
+                }
+                BarButton {
+                    visible: !dialog.drawing
                     text: qsTr("Choose another image…")
                     accent: dialog.accent
                     onClicked: backend.chooseSignatureImage()

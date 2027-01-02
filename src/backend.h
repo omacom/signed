@@ -69,6 +69,10 @@ public:
     Q_INVOKABLE void rememberSize(int row);
 
     Q_INVOKABLE void chooseSignatureImage();
+    // Starts a signature drawn by hand, under a name that isn't taken yet, so
+    // it can be saved without a keyboard; setDrawing() hands over its ink.
+    Q_INVOKABLE void startDrawing();
+    Q_INVOKABLE void setDrawing(const QImage &ink);
     Q_INVOKABLE void setPreviewThreshold(qreal threshold);
     // Saving a signature can bind a certificate: an existing one by id, or
     // "new" for a fresh self-signed one (Common Name = name, Organization =

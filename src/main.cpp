@@ -14,6 +14,7 @@
 #include "cli.h"
 #include "pageprovider.h"
 #include "portalfilepicker.h"
+#include "signaturepad.h"
 #include "signatures.h"
 #include "textitem.h"
 #include "theme.h"
@@ -54,6 +55,7 @@ int main(int argc, char *argv[]) {
 
     QQuickStyle::setStyle("Material");
     qmlRegisterType<TextItem>("Signed", 1, 0, "TextItem");
+    qmlRegisterType<SignaturePad>("Signed", 1, 0, "SignaturePad");
 
     // Only the window is translated: the commands' output is read by scripts
     // and agents, so it stays English. Installed before anything is shown.

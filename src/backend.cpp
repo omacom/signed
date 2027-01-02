@@ -287,6 +287,18 @@ bool Backend::loadSignatureImage(const QString &path) {
     return true;
 }
 
+void Backend::startDrawing() {
+    m_previewName = tr("Signature");
+    for (int n = 2; m_signatures->contains(m_previewName); ++n)
+        m_previewName = tr("Signature %1").arg(n);
+    setDrawing({});
+}
+
+void Backend::setDrawing(const QImage &ink) {
+    m_previewSource = ink;
+    updatePreview();
+}
+
 void Backend::setPreviewThreshold(qreal threshold) {
     if (qFuzzyCompare(threshold, m_previewThreshold))
         return;
